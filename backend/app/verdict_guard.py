@@ -123,19 +123,17 @@ def validate_verdict(
 
 def _default_summary(verdict: str, incomplete_reasons: list[str]) -> str:
     if verdict == VERDICT_CONFIRMED_THREAT:
-        return "Confirmed threat — Corroborated malicious findings were detected by the private sandbox."
+        return "This is dangerous. Security checks confirmed it is a known scam."
     if verdict == VERDICT_LIKELY_SCAM:
-        return "Likely scam — Multiple social-engineering or phishing indicators were detected."
+        return "This looks like a scam. The message shows common warning signs."
     if verdict == VERDICT_COULDNT_VERIFY:
-        if incomplete_reasons:
-            return f"Couldn't verify — {incomplete_reasons[0]}"
-        return "Couldn't verify — Insufficient evidence to reach a reliable conclusion."
-    return "Likely legitimate — No significant suspicious indicators were identified in the available analysis."
+        return "We're not sure about this one. Be careful until you can check it another way."
+    return "Nothing suspicious was found, but stay alert."
 
 
 def _default_action(verdict: str) -> str:
     if verdict in {VERDICT_CONFIRMED_THREAT, VERDICT_LIKELY_SCAM}:
-        return "Do not click links, open attachments, transfer funds, or share verification codes."
+        return "Don't click, reply, or share any codes."
     if verdict == VERDICT_COULDNT_VERIFY:
-        return "Treat with caution; verification could not be completed."
-    return "Stay cautious if anyone asks for urgent action, money, or sensitive codes."
+        return "Check with the company directly before you reply or click."
+    return "No action needed unless they ask for money or codes."

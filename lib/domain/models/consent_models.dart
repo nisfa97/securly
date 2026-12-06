@@ -52,6 +52,11 @@ class NotificationAlert {
     required this.bodyPreview,
     required this.receivedAt,
     required this.assessment,
+    this.investigationId,
+    this.aiVerdict,
+    this.aiSummary,
+    this.aiRiskLevel,
+    this.agentFindings = const [],
   });
 
   final String id;
@@ -61,6 +66,45 @@ class NotificationAlert {
   final String bodyPreview;
   final DateTime receivedAt;
   final PreliminaryRiskAssessment assessment;
+
+  /// Backend investigation started automatically for the detected URL
+  /// (only the URL leaves the device — never the message body).
+  final String? investigationId;
+  final String? aiVerdict;
+  final String? aiSummary;
+
+  /// Backend risk level (low/medium/high/critical/unknown) for the AI check.
+  final String? aiRiskLevel;
+
+  /// Per-agent plain-language findings ("How we checked this"),
+  /// e.g. [("Link Agent", "The link pretends to be a bank login page.")].
+  final List<(String, String)> agentFindings;
+
+  NotificationAlert copyWith({
+    String? investigationId,
+    String? aiVerdict,
+    String? aiSummary,
+    String? aiRiskLevel,
+    List<(String, String)>? agentFindings,
+  }) {
+    return NotificationAlert(
+      id: id,
+      packageName: packageName,
+      appLabel: appLabel,
+      title: title,
+      bodyPreview: bodyPreview,
+      receivedAt: receivedAt,
+      assessment: assessment,
+      investigationId: investigationId ?? this.investigationId,
+      aiVerdict: aiVerdict ?? this.aiVerdict,
+      aiSummary: aiSummary ?? this.aiSummary,
+      aiRiskLevel: aiRiskLevel ?? this.aiRiskLevel,
+      agentFindings: agentFindings ?? this.agentFindings,
+    );
+  }
+
+  /// True while the automatic URL investigation is still pending.
+  bool get aiPending => investigationId != null && aiVerdict == null;
 }
 
 /// Supported messaging app metadata for user-configurable monitoring.

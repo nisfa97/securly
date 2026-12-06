@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -49,12 +50,24 @@ class PreferencesUpdate(BaseModel):
     retention_days: int = Field(default=7, ge=1, le=365)
 
 
+logger = logging.getLogger(__name__)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings.from_env()
     db = Database(cfg.database_path)
     db.run_migrations()
     limiter = RateLimiter(max_requests=cfg.rate_limit_per_minute, window_seconds=60)
-    sandbox = VirusTotalSandboxClient(cfg)
+    if cfg.sandbox_provider == "metadefender":
+        from .sandbox.metadefender import MetaDefenderSandboxClient
+
+        sandbox: Any = MetaDefenderSandboxClient(cfg)
+    elif cfg.sandbox_provider == "malwareanalyzer":
+        from .sandbox.malwareanalyzer import MalwareAnalyzerSandboxClient
+
+        sandbox = MalwareAnalyzerSandboxClient(cfg)
+    else:
+        sandbox = VirusTotalSandboxClient(cfg)
     coordinator = AICoordinator(cfg, sandbox)
 
     @asynccontextmanager
@@ -69,7 +82,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    def get_current_user(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    def get_current_user(
+        authorization: str | None = Header(default=None),
+        x_device_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        # Auto notification link checks run without an account: the app
+        # sends a stable random device ID instead of a session token.
+        if (not authorization or not authorization.startswith("Bearer ")) and x_device_id:
+            device_key = x_device_id.strip()
+            if not device_key:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid device ID.",
+                )
+            if not limiter.check(f"device:{device_key}"):
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Rate limit exceeded. Please wait before submitting another request.",
+                )
+            device_user_id = f"device_{device_key}"
+            # Full key in the email keeps it unique per device (a truncated
+            # prefix can collide across devices).
+            device_email = f"device-{device_key}@anonymous"
+            with db.connect() as conn:
+                row = conn.execute(
+                    "SELECT id, email, preferred_language, retention_days, created_at FROM users WHERE id = ?",
+                    (device_user_id,),
+                ).fetchone()
+                if not row:
+                    # FK constraints require a users row; provision one.
+                    conn.execute(
+                        "INSERT INTO users (id, email, password_hash, password_salt, preferred_language, retention_days, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            device_user_id,
+                            device_email,
+                            "device",
+                            "device",
+                            "auto",
+                            cfg.default_retention_days,
+                            utc_now_iso(),
+                        ),
+                    )
+                    row = {
+                        "id": device_user_id,
+                        "email": device_email,
+                        "preferred_language": "auto",
+                        "retention_days": cfg.default_retention_days,
+                        "created_at": utc_now_iso(),
+                    }
+            return dict(row) if not isinstance(row, dict) else row
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -155,6 +217,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     severity="high",
                 )
 
+            # Agent swarm findings: short plain-language per-agent results
+            # surfaced to the app as "How we checked this".
+            if outcome.swarm_result:
+                agent_names = {
+                    "link": "Link Agent",
+                    "message": "Message Agent",
+                    "file": "File Agent",
+                    "verdict": "Verdict Agent",
+                }
+                for finding in outcome.swarm_result.agent_findings:
+                    db.add_evidence(
+                        investigation_id=investigation_id,
+                        source=f"agent_{finding.agent}",
+                        category="agent_finding",
+                        title=agent_names.get(finding.agent, finding.agent),
+                        detail=finding.finding,
+                        severity="info",
+                    )
+
             if outcome.url_report:
                 ur = outcome.url_report
                 db.add_evidence(
@@ -237,6 +318,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 investigation_id=investigation_id,
             )
         except Exception as exc:
+            logger.exception("Investigation job failed for %s", investigation_id)
             with db.connect() as conn:
                 conn.execute(
                     """

@@ -1,14 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../domain/models/investigation_models.dart';
 import '../../state/app_controller.dart';
 import 'results_screen.dart';
 
 /// Displays live progress of an active remote investigation (URL, File, AI).
 class InvestigationScreen extends StatelessWidget {
-  const InvestigationScreen({
-    super.key,
-    required this.controller,
-  });
+  const InvestigationScreen({super.key, required this.controller});
 
   final AppController controller;
 
@@ -20,7 +18,7 @@ class InvestigationScreen extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
-            'No active remote investigation. Submit an item from the Scan tab after approving consent.',
+            'Open Checks to check a message, link, or file.',
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodyMedium,
           ),
@@ -56,17 +54,13 @@ class InvestigationScreen extends StatelessWidget {
                       ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
-                        'Investigation ${report.status.toUpperCase()}',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
+                      child: Text(switch (report.status) {
+                        'completed' => 'Check complete',
+                        'failed' => 'Couldn’t finish the check',
+                        _ => 'Checking your item',
+                      }, style: Theme.of(context).textTheme.titleMedium),
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'ID: ${report.investigationId}',
-                  style: Theme.of(context).textTheme.labelSmall,
                 ),
               ],
             ),
@@ -75,17 +69,17 @@ class InvestigationScreen extends StatelessWidget {
         const SizedBox(height: 12),
         _StageTile(
           icon: Icons.language,
-          title: 'Website / URL Sandbox',
+          title: 'Website check',
           status: report.urlStatus,
         ),
         _StageTile(
           icon: Icons.insert_drive_file_outlined,
-          title: 'Isolated File Sandbox',
+          title: 'File check',
           status: report.fileStatus,
         ),
         _StageTile(
           icon: Icons.psychology_outlined,
-          title: 'AI Evidence Assessment',
+          title: 'Reviewing findings',
           status: report.aiStatus,
         ),
         if (controller.investigationError != null) ...[
@@ -143,22 +137,20 @@ class _StageTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final (badgeColor, textColor) = switch (status) {
-      'completed' || 'analyzed' || 'executed' || 'static_only' => (
-          colors.primaryContainer,
-          colors.onPrimaryContainer
-        ),
+      'completed' ||
+      'analyzed' ||
+      'executed' ||
+      'static_only' => (colors.primaryContainer, colors.onPrimaryContainer),
       'failed' || 'failed_or_timed_out' || 'provider_unavailable' => (
-          colors.errorContainer,
-          colors.onErrorContainer
-        ),
-      'encrypted_or_inaccessible' || 'unsupported' => (
-          colors.tertiaryContainer,
-          colors.onTertiaryContainer
-        ),
+        colors.errorContainer,
+        colors.onErrorContainer,
+      ),
+      'encrypted_or_inaccessible' ||
+      'unsupported' => (colors.tertiaryContainer, colors.onTertiaryContainer),
       'not_applicable' => (
-          colors.surfaceContainerHighest,
-          colors.onSurfaceVariant
-        ),
+        colors.surfaceContainerHighest,
+        colors.onSurfaceVariant,
+      ),
       _ => (colors.secondaryContainer, colors.onSecondaryContainer),
     };
 
@@ -173,10 +165,10 @@ class _StageTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
-            status,
+            checkStatusLabel(status),
             style: TextStyle(
               color: textColor,
-              fontSize: 12,
+              fontSize: 16,
               fontWeight: FontWeight.w600,
             ),
           ),

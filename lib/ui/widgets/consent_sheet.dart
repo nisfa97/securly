@@ -43,7 +43,7 @@ class ConsentSheet extends StatelessWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Per-Item Investigation Consent',
+                    'Allow a deeper check?',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
@@ -56,7 +56,7 @@ class ConsentSheet extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             Text(
-              'Exact Item to Submit',
+              'What you’re sharing',
               style: Theme.of(context).textTheme.labelLarge,
             ),
             const SizedBox(height: 6),
@@ -75,23 +75,23 @@ class ConsentSheet extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             _InfoRow(
-              label: 'Information transmitted',
+              label: 'What Securly sends',
               value: request.transmittedFields.isEmpty
                   ? 'Selected item only'
                   : request.transmittedFields.join(', '),
             ),
             _InfoRow(
-              label: 'AI Coordinator',
+              label: 'Who checks it',
               value: request.aiProvider,
             ),
             _InfoRow(
-              label: 'Sandbox Provider',
+              label: 'Link and file checks',
               value: request.sandboxProvider,
             ),
             _InfoRow(
-              label: 'Original file upload',
+              label: 'File upload',
               value: request.uploadsOriginalFile
-                  ? 'Yes — original file will be uploaded to the private sandbox'
+                  ? 'Securly sends the original file for this check'
                   : 'No file will be uploaded',
             ),
             _InfoRow(

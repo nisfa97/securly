@@ -32,7 +32,7 @@ void main() {
           'detail': 'Malicious: 5, Suspicious: 1',
           'severity': 'critical',
           'created_at': '2026-12-05T00:00:00Z',
-        }
+        },
       ],
       'created_at': '2026-12-05T00:00:00Z',
       'updated_at': '2026-12-05T00:00:05Z',
@@ -44,66 +44,90 @@ void main() {
     expect(report.evidence.first.severity, 'critical');
   });
 
-  testWidgets('ResultsScreen renders verdict, coverage, and supporting evidence',
-      (WidgetTester tester) async {
-    final report = InvestigationReport(
-      investigationId: 'inv-456',
-      contentType: 'file',
-      status: 'completed',
-      urlStatus: 'not_applicable',
-      fileStatus: 'encrypted_or_inaccessible',
-      aiStatus: 'completed',
-      verdict: InvestigationVerdict.couldntVerify,
-      riskLevel: 'unknown',
-      summary:
-          "Couldn't verify — This ZIP archive is encrypted and its contents could not be inspected.",
-      recommendedAction: 'Treat with caution; verification could not be completed.',
-      investigationCoverage:
-          'Partial / Incomplete: ZIP archive is encrypted.',
-      sandboxExecutionStatus: 'File: encrypted_or_inaccessible',
-      evidence: [
-        InvestigationEvidenceItem(
-          id: 'ev-zip',
-          source: 'file_sandbox',
-          category: 'file_analysis',
-          title: 'File Sandbox (encrypted_or_inaccessible)',
-          detail: 'Password-protected ZIP archive.',
-          severity: 'info',
-          createdAt: DateTime(2026, 12, 5),
-        ),
-      ],
-      createdAt: DateTime(2026, 12, 5),
-      updatedAt: DateTime(2026, 12, 5),
-    );
+  testWidgets(
+    'ResultsScreen renders verdict, coverage, and supporting evidence',
+    (WidgetTester tester) async {
+      final report = InvestigationReport(
+        investigationId: 'inv-456',
+        contentType: 'file',
+        status: 'completed',
+        urlStatus: 'not_applicable',
+        fileStatus: 'encrypted_or_inaccessible',
+        aiStatus: 'completed',
+        verdict: InvestigationVerdict.couldntVerify,
+        riskLevel: 'unknown',
+        summary: "Couldn't verify — This ZIP archive is encrypted and its contents could not be inspected.",
+        recommendedAction:
+            'Treat with caution; verification could not be completed.',
+        investigationCoverage:
+            'Partial / Incomplete: ZIP archive is encrypted.',
+        sandboxExecutionStatus: 'File: encrypted_or_inaccessible',
+        evidence: [
+          InvestigationEvidenceItem(
+            id: 'ev-zip',
+            source: 'file_sandbox',
+            category: 'file_analysis',
+            title: 'File Sandbox (encrypted_or_inaccessible)',
+            detail: 'Password-protected ZIP archive.',
+            severity: 'info',
+            createdAt: DateTime(2026, 12, 5),
+          ),
+        ],
+        createdAt: DateTime(2026, 12, 5),
+        updatedAt: DateTime(2026, 12, 5),
+      );
 
-    await tester.pumpWidget(MaterialApp(home: ResultsScreen(report: report)));
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(MaterialApp(home: ResultsScreen(report: report)));
+      await tester.pumpAndSettle();
 
-    expect(find.text("Couldn't verify"), findsOneWidget);
-    expect(find.textContaining('Partial / Incomplete'), findsOneWidget);
-    final evidenceFinder =
-        find.text('File Sandbox (encrypted_or_inaccessible)');
-    await tester.scrollUntilVisible(evidenceFinder, 200);
-    expect(evidenceFinder, findsOneWidget);
-  });
+      // Traffic-light hero shows the friendly verdict + summary.
+      expect(find.text("We're not sure"), findsOneWidget);
+      expect(find.textContaining('encrypted'), findsOneWidget);
+      expect(find.text('What you should do'), findsOneWidget);
 
-  testWidgets('SecurlyApp renders all 5 bottom navigation destinations',
-      (WidgetTester tester) async {
+      // Evidence surfaces as a plain-language finding row.
+      final evidenceFinder = find.text('Password-protected ZIP archive.');
+      await tester.scrollUntilVisible(evidenceFinder, 200);
+      expect(evidenceFinder, findsOneWidget);
+
+      // Technical chips are gone.
+      expect(find.textContaining('Risk:'), findsNothing);
+      expect(find.textContaining('Type:'), findsNothing);
+    },
+  );
+
+  testWidgets('SecurlyApp reaches history directly from Checks', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(const SecurlyApp());
     await tester.pumpAndSettle();
 
     expect(find.text('Home'), findsOneWidget);
-    expect(find.text('Scan'), findsOneWidget);
-    expect(find.text('Investigate'), findsOneWidget);
-    expect(find.text('History'), findsOneWidget);
-    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Checks'), findsOneWidget);
+    expect(find.text('Privacy'), findsOneWidget);
 
-    await tester.tap(find.text('Investigate'));
+    await tester.tap(find.text('Checks'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('No active remote investigation'), findsOneWidget);
-
+    expect(find.text('Quick check'), findsOneWidget);
     await tester.tap(find.text('History'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Sign in under Settings'), findsOneWidget);
+    // History is device-scoped now: no sign-in prompt, just the empty state.
+    expect(find.text('Sign in'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('Backend API URL'), findsNothing);
+
+    await tester.tap(find.byTooltip('Filter by verdict'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.ancestor(
+        of: find.text(InvestigationVerdict.confirmedThreat.label),
+        matching: find.byType(CheckedPopupMenuItem<String>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byTooltip(InvestigationVerdict.confirmedThreat.label),
+      findsOneWidget,
+    );
   });
 }

@@ -13,32 +13,32 @@ class PreliminaryRiskCard extends StatelessWidget {
 
   final ScanItem item;
   final PreliminaryRiskAssessment assessment;
-  final VoidCallback onRequestDeepInvestigation;
+  final VoidCallback? onRequestDeepInvestigation;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final (badgeColor, badgeTextColor, label) = switch (assessment.riskLevel) {
       PreliminaryRiskLevel.critical => (
-          colors.errorContainer,
-          colors.onErrorContainer,
-          'Critical Preliminary Risk'
-        ),
+        colors.errorContainer,
+        colors.onErrorContainer,
+        'Critical Preliminary Risk',
+      ),
       PreliminaryRiskLevel.high => (
-          colors.errorContainer,
-          colors.onErrorContainer,
-          'High Preliminary Risk'
-        ),
+        colors.errorContainer,
+        colors.onErrorContainer,
+        'High Preliminary Risk',
+      ),
       PreliminaryRiskLevel.medium => (
-          colors.tertiaryContainer,
-          colors.onTertiaryContainer,
-          'Medium Preliminary Risk'
-        ),
+        colors.tertiaryContainer,
+        colors.onTertiaryContainer,
+        'Medium Preliminary Risk',
+      ),
       PreliminaryRiskLevel.low => (
-          colors.secondaryContainer,
-          colors.onSecondaryContainer,
-          'Low Preliminary Risk'
-        ),
+        colors.secondaryContainer,
+        colors.onSecondaryContainer,
+        'Low Preliminary Risk',
+      ),
     };
 
     final languageLabel = switch (assessment.language) {
@@ -54,7 +54,10 @@ class PreliminaryRiskCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 10,
+              runSpacing: 6,
               children: [
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -74,7 +77,6 @@ class PreliminaryRiskCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const Spacer(),
                 Text(
                   'Offline • ${assessment.latencyMs} ms',
                   style: Theme.of(context).textTheme.labelSmall,
@@ -126,7 +128,9 @@ class PreliminaryRiskCard extends StatelessWidget {
                           children: [
                             Text(
                               indicator.title,
-                              style: const TextStyle(fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                             Text(
                               indicator.detail,
@@ -158,7 +162,7 @@ class PreliminaryRiskCard extends StatelessWidget {
               child: FilledButton.icon(
                 onPressed: onRequestDeepInvestigation,
                 icon: const Icon(Icons.verified_user_outlined),
-                label: const Text('Review Consent for Deep Investigation'),
+                label: const Text('Review what to share'),
               ),
             ),
           ],

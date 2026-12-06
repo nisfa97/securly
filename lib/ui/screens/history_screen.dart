@@ -9,9 +9,12 @@ class HistoryScreen extends StatefulWidget {
   const HistoryScreen({
     super.key,
     required this.controller,
+    required this.onLatestScan,
+    required this.onActiveInvestigation,
   });
 
   final AppController controller;
+  final VoidCallback onLatestScan, onActiveInvestigation;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -20,6 +23,16 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   final TextEditingController _searchController = TextEditingController();
   String? _selectedVerdict;
+
+  @override
+  void initState() {
+    super.initState();
+    // History is device-scoped: auto investigations are submitted with the
+    // device ID, so past checks are visible without any account.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      widget.controller.refreshHistory();
+    });
+  }
 
   @override
   void dispose() {
@@ -36,82 +49,85 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.controller.isAuthenticated) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            'Sign in under Settings -> Account Management to view synced investigation history.',
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
-        ),
-      );
-    }
-
     final items = widget.controller.historyItems;
+    final active = widget.controller.activeInvestigation;
+    final shortcuts = [
+      if (active != null && !active.isTerminal)
+        ListTile(
+          leading: const Icon(Icons.pending_outlined),
+          title: const Text('Check in progress'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: widget.onActiveInvestigation,
+        ),
+      if (widget.controller.latestScan != null)
+        ListTile(
+          leading: const Icon(Icons.shield_outlined),
+          title: const Text('Latest offline result'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: widget.onLatestScan,
+        ),
+    ];
 
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
           child: TextField(
             controller: _searchController,
+            textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              labelText: 'Search investigations',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: IconButton(
-                icon: const Icon(Icons.refresh),
+              labelText: 'Search past checks',
+              prefixIcon: IconButton(
+                tooltip: 'Search',
+                icon: const Icon(Icons.search),
                 onPressed: _applyFilter,
+              ),
+              suffixIcon: PopupMenuButton<String>(
+                tooltip: _selectedVerdict ?? 'Filter by verdict',
+                icon: Icon(
+                  _selectedVerdict == null
+                      ? Icons.filter_list
+                      : Icons.filter_list_alt,
+                ),
+                onSelected: (verdict) {
+                  setState(
+                    () => _selectedVerdict = verdict.isEmpty ? null : verdict,
+                  );
+                  _applyFilter();
+                },
+                itemBuilder: (context) => [
+                  CheckedPopupMenuItem(
+                    value: '',
+                    checked: _selectedVerdict == null,
+                    child: const Text('All verdicts'),
+                  ),
+                  for (final verdict in InvestigationVerdict.values)
+                    CheckedPopupMenuItem(
+                      value: verdict.label,
+                      checked: _selectedVerdict == verdict.label,
+                      child: Text(verdict.label),
+                    ),
+                ],
               ),
             ),
             onSubmitted: (_) => _applyFilter(),
           ),
         ),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              FilterChip(
-                label: const Text('All'),
-                selected: _selectedVerdict == null,
-                onSelected: (_) {
-                  setState(() => _selectedVerdict = null);
-                  _applyFilter();
-                },
-              ),
-              const SizedBox(width: 8),
-              for (final verdict in InvestigationVerdict.values) ...[
-                FilterChip(
-                  label: Text(verdict.label),
-                  selected: _selectedVerdict == verdict.label,
-                  onSelected: (_) {
-                    setState(() => _selectedVerdict = verdict.label);
-                    _applyFilter();
-                  },
-                ),
-                const SizedBox(width: 8),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        if (widget.controller.historyLoading)
-          const LinearProgressIndicator(),
+        if (widget.controller.historyLoading) const LinearProgressIndicator(),
         Expanded(
-          child: items.isEmpty
+          child: items.isEmpty && shortcuts.isEmpty
               ? Center(
                   child: Text(
-                    'No investigations found.',
+                    'No past checks found.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                 )
               : ListView.builder(
                   padding: const EdgeInsets.all(16),
-                  itemCount: items.length,
+                  itemCount: items.length + shortcuts.length,
                   itemBuilder: (context, index) {
-                    final item = items[index];
+                    if (index < shortcuts.length) return shortcuts[index];
+                    final item = items[index - shortcuts.length];
                     return Card(
                       child: ListTile(
                         title: Text(

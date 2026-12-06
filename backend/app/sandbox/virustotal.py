@@ -117,7 +117,7 @@ class VirusTotalSandboxClient:
                 url=url,
                 status="provider_unavailable",
                 provider=self.provider_label,
-                error_detail="SECURLY_VT_API_KEY is not configured.",
+                error_detail="The link could not be checked further right now.",
             )
 
         endpoint = (
@@ -226,7 +226,7 @@ class VirusTotalSandboxClient:
                 execution_status="failed_or_timed_out",
                 provider=self.provider_label,
                 file_type=mime_type,
-                error_detail="SECURLY_VT_API_KEY is not configured.",
+                error_detail="The link could not be checked further right now.",
             )
 
         endpoint = (

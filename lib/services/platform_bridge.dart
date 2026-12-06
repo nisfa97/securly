@@ -101,6 +101,45 @@ class PlatformBridge {
     }
   }
 
+  /// Returns whether the app may post local warning notifications
+  /// (Android 13+ POST_NOTIFICATIONS runtime permission).
+  Future<bool> areNotificationsEnabled() async {
+    try {
+      final result =
+          await _methodChannel.invokeMethod<bool>('areNotificationsEnabled');
+      return result ?? true;
+    } on MissingPluginException {
+      return true;
+    } on PlatformException {
+      return true;
+    }
+  }
+
+  /// Requests the Android 13+ POST_NOTIFICATIONS runtime permission.
+  /// Returns true if granted (or not required on this OS version).
+  Future<bool> requestNotificationPermission() async {
+    try {
+      final result =
+          await _methodChannel.invokeMethod<bool>('requestNotificationPermission');
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Pops the alert ID carried by a tapped warning notification, if any.
+  Future<String?> consumePendingAlertId() async {
+    try {
+      return await _methodChannel.invokeMethod<String>('consumePendingAlertId');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Returns whether notification monitoring is toggled on in app preferences.
   Future<bool> isMonitoringEnabled() async {
     try {

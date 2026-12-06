@@ -1,9 +1,11 @@
 package com.example.securly
 
+import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,22 +25,30 @@ class MainActivity : FlutterActivity() {
         private const val SHARE_EVENT_CHANNEL = "com.example.securly/shared_items"
         private const val NOTIFICATION_EVENT_CHANNEL = "com.example.securly/notifications"
         private const val REQUEST_PICK_FILE = 4101
+        private const val REQUEST_POST_NOTIFICATIONS = 4102
         private val URL_REGEX = Regex("""https?://[^\s<>"{}|\\^`\[\]]+""", RegexOption.IGNORE_CASE)
     }
 
     private var initialSharedItem: Map<String, Any?>? = null
+    private var pendingAlertId: String? = null
     private var shareEventSink: EventChannel.EventSink? = null
     private var notificationEventSink: EventChannel.EventSink? = null
     private var pendingFilePickResult: MethodChannel.Result? = null
+    private var pendingPermissionResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initialSharedItem = extractSharedItem(intent)
+        pendingAlertId = intent?.getStringExtra(ScamNotificationListenerService.EXTRA_ALERT_ID)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val alertId = intent.getStringExtra(ScamNotificationListenerService.EXTRA_ALERT_ID)
+        if (alertId != null) {
+            pendingAlertId = alertId
+        }
         val item = extractSharedItem(intent) ?: return
         val sink = shareEventSink
         if (sink != null) {
@@ -101,6 +111,34 @@ class MainActivity : FlutterActivity() {
                             .apply()
                         result.success(null)
                     }
+                    "consumePendingAlertId" -> {
+                        result.success(pendingAlertId)
+                        pendingAlertId = null
+                    }
+                    "areNotificationsEnabled" -> {
+                        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as
+                            android.app.NotificationManager
+                        result.success(manager.areNotificationsEnabled())
+                    }
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                            result.success(true)
+                        } else if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            result.success(true)
+                        } else {
+                            if (pendingPermissionResult != null) {
+                                result.error("BUSY", "Permission request already open", null)
+                                return@setMethodCallHandler
+                            }
+                            pendingPermissionResult = result
+                            requestPermissions(
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQUEST_POST_NOTIFICATIONS,
+                            )
+                        }
+                    }
                     "consumeInitialSharedItem" -> {
                         result.success(initialSharedItem)
                         initialSharedItem = null
@@ -152,6 +190,11 @@ class MainActivity : FlutterActivity() {
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     notificationEventSink = events
+                    // Replay warnings detected while the UI was detached so
+                    // in-app alerts survive app restarts.
+                    for (payload in AlertStore.drain(this@MainActivity)) {
+                        events?.success(payload)
+                    }
                     NotificationEventBus.listener = { payload ->
                         runOnUiThread { notificationEventSink?.success(payload) }
                     }
@@ -162,6 +205,21 @@ class MainActivity : FlutterActivity() {
                     NotificationEventBus.listener = null
                 }
             })
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            val callback = pendingPermissionResult
+            pendingPermissionResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            callback?.success(granted)
+        }
     }
 
     @Deprecated("Required for FlutterActivity compatibility without ActivityResultRegistry coupling")

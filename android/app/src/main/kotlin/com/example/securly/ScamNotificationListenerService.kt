@@ -9,6 +9,8 @@ import android.content.Intent
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * In-process bridge for forwarding on-device notification previews to Flutter
@@ -24,11 +26,75 @@ object NotificationEventBus {
 }
 
 /**
+ * Ring buffer of warning alerts detected while the Flutter UI was detached,
+ * replayed to Flutter on the next EventChannel attach so in-app alerts
+ * survive app restarts. 7-day expiry, capped at [MAX_ALERTS] entries.
+ */
+object AlertStore {
+    private const val KEY_ALERTS = "stored_alerts"
+    private const val MAX_ALERTS = 20
+    private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+    fun store(context: Context, payload: Map<String, Any?>) {
+        val prefs = context.getSharedPreferences(
+            ScamNotificationListenerService.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
+        val alerts = readValid(context, prefs.getString(KEY_ALERTS, null))
+        val entry = JSONObject(payload)
+        alerts.put(entry)
+        while (alerts.length() > MAX_ALERTS) alerts.remove(0)
+        prefs.edit().putString(KEY_ALERTS, alerts.toString()).apply()
+    }
+
+    /** Returns and clears all unexpired stored alerts, oldest first. */
+    fun drain(context: Context): List<Map<String, Any?>> {
+        val prefs = context.getSharedPreferences(
+            ScamNotificationListenerService.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
+        val raw = prefs.getString(KEY_ALERTS, null) ?: return emptyList()
+        val alerts = readValid(context, raw)
+        val drained = (0 until alerts.length())
+            .map { index -> alerts.getJSONObject(index) }
+            .map { json ->
+                mapOf(
+                    "id" to json.optString("id"),
+                    "packageName" to json.optString("packageName"),
+                    "appLabel" to json.optString("appLabel"),
+                    "title" to json.optString("title"),
+                    "bodyPreview" to json.optString("bodyPreview"),
+                    "postTime" to json.optLong("postTime"),
+                )
+            }
+        prefs.edit().remove(KEY_ALERTS).apply()
+        return drained
+    }
+
+    private fun readValid(context: Context, raw: String?): JSONArray {
+        if (raw.isNullOrBlank()) return JSONArray()
+        return try {
+            val parsed = JSONArray(raw)
+            val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+            val valid = JSONArray()
+            for (index in 0 until parsed.length()) {
+                val json = parsed.getJSONObject(index)
+                if (json.optLong("postTime", 0) >= cutoff) valid.put(json)
+            }
+            valid
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+}
+
+/**
  * Local-only Android NotificationListenerService.
  *
  * Respects user toggle + selected package allowlist in SharedPreferences.
- * Runs lightweight offline screening and posts a local warning notification
- * when suspicious content or an attachment hint is detected.
+ * Runs the shared offline [ScamDetector] (same rules as the Dart
+ * OnDeviceDetector) and posts a local warning notification when the
+ * assessment is suspicious or an attachment hint is detected.
  */
 class ScamNotificationListenerService : NotificationListenerService() {
 
@@ -36,6 +102,7 @@ class ScamNotificationListenerService : NotificationListenerService() {
         const val PREFS_NAME = "securly_prefs"
         const val KEY_MONITORING_ENABLED = "monitoring_enabled"
         const val KEY_MONITORED_PACKAGES = "monitored_packages"
+        const val EXTRA_ALERT_ID = "securly_alert_id"
         private const val WARNING_CHANNEL_ID = "securly_scam_warnings"
 
         private val DEFAULT_PACKAGES = setOf(
@@ -44,13 +111,15 @@ class ScamNotificationListenerService : NotificationListenerService() {
             "com.google.android.apps.messaging",
         )
 
-        private val QUICK_SCAM_REGEX = Regex(
-            """(?i)\b(otp|tac|verification\s+code|account\s+suspended|akaun\s+digantung|akaun\s+disekat|kod\s+pengesahan|tahniah|lhdn|pdrm|caj\s+kurier|tekan\s+pautan|bit\.ly|tinyurl\.com)\b"""
-        )
+        // Debug builds: also intercept shell notifications so the flow can be
+        // exercised end-to-end via `adb shell cmd notification post`.
+        private val DEBUG_PACKAGE = "com.android.shell"
+    }
 
-        private val ATTACHMENT_HINT_REGEX = Regex(
-            """(?i)\b(sent\s+(?:you\s+)?(?:a|an)\s+(?:document|file|pdf|attachment|apk|zip)|menghantar\s+(?:dokumen|fail|lampiran)|\.apk|\.zip)\b"""
-        )
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // Android rebinds the listener automatically once notification access
+        // is granted; nothing else to arm here.
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -67,7 +136,9 @@ class ScamNotificationListenerService : NotificationListenerService() {
 
         val allowedPackages = prefs.getStringSet(KEY_MONITORED_PACKAGES, DEFAULT_PACKAGES)
             ?: DEFAULT_PACKAGES
-        if (!allowedPackages.contains(pkg)) return
+        val isAllowed = allowedPackages.contains(pkg) ||
+            (BuildConfig.DEBUG && pkg == DEBUG_PACKAGE)
+        if (!isAllowed) return
 
         val extras = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
@@ -90,21 +161,16 @@ class ScamNotificationListenerService : NotificationListenerService() {
         )
         NotificationEventBus.emit(payload)
 
-        when {
-            QUICK_SCAM_REGEX.containsMatchIn(combined) -> {
-                postLocalWarning(
-                    id = sbn.id,
-                    title = "Potential scam in $appLabel",
-                    message = "Suspicious wording or link detected offline. Tap to inspect in Securly.",
-                )
-            }
-            ATTACHMENT_HINT_REGEX.containsMatchIn(combined) -> {
-                postLocalWarning(
-                    id = sbn.id,
-                    title = "Attachment received in $appLabel",
-                    message = "Share the actual file to Securly before opening it.",
-                )
-            }
+        val assessment = ScamDetector.analyze(combined, isNotificationPreview = true)
+        if (assessment.isSuspicious || assessment.isAttachmentHintOnly) {
+            AlertStore.store(this, payload)
+            val label = if (assessment.isAttachmentHintOnly) "Attachment received" else "Potential scam"
+            postLocalWarning(
+                id = sbn.id,
+                alertId = payload["id"] as String,
+                title = "$label in $appLabel",
+                message = assessment.summary,
+            )
         }
     }
 
@@ -117,7 +183,7 @@ class ScamNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private fun postLocalWarning(id: Int, title: String, message: String) {
+    private fun postLocalWarning(id: Int, alertId: String, title: String, message: String) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -132,6 +198,7 @@ class ScamNotificationListenerService : NotificationListenerService() {
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ALERT_ID, alertId)
         }
         val pendingIntent = PendingIntent.getActivity(
             this,

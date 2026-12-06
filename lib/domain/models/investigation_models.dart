@@ -1,9 +1,22 @@
+/// Friendly label for a raw backend check status.
+String checkStatusLabel(String status) => switch (status) {
+      'completed' || 'analyzed' || 'executed' => 'Checked',
+      'static_only' => 'Contents reviewed',
+      'encrypted_or_inaccessible' => 'Couldn’t open file',
+      'unsupported' => 'File type not supported',
+      'failed' || 'failed_or_timed_out' || 'provider_unavailable' =>
+        'Couldn’t check',
+      'not_applicable' || 'skipped' => 'Not needed',
+      'running' => 'Checking',
+      _ => 'Waiting',
+    };
+
 /// Verdict categories enforced by the backend verdict guard.
 enum InvestigationVerdict {
-  likelyLegitimate('Likely legitimate'),
-  likelyScam('Likely scam'),
-  confirmedThreat('Confirmed threat'),
-  couldntVerify("Couldn't verify");
+  likelyLegitimate('Looks safe'),
+  likelyScam('Looks like a scam'),
+  confirmedThreat('Dangerous'),
+  couldntVerify("We're not sure");
 
   const InvestigationVerdict(this.label);
   final String label;

@@ -31,6 +31,9 @@ class Settings:
     vt_api_key: str
     vt_private_scanning_enabled: bool
     vt_timeout_seconds: int
+    sandbox_provider: str
+    metadefender_api_key: str
+    malwareanalyzer_api_key: str
     default_retention_days: int
     rate_limit_per_minute: int
     max_file_size_bytes: int
@@ -38,19 +41,24 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv_if_present()
+        provider = os.getenv("SECURLY_AI_PROVIDER", "ilmu").lower()
+        is_ilmu = provider == "ilmu"
         return cls(
             env=os.getenv("SECURLY_ENV", "development"),
             secret_key=os.getenv(
                 "SECURLY_SECRET_KEY", "dev-only-change-before-production"
             ),
             database_path=os.getenv("SECURLY_DATABASE_PATH", "./securly.db"),
-            ai_provider=os.getenv("SECURLY_AI_PROVIDER", "openai").lower(),
+            ai_provider=provider,
             ai_api_key=os.getenv("SECURLY_AI_API_KEY", ""),
-            ai_model=os.getenv("SECURLY_AI_MODEL", "gpt-4o-mini"),
+            ai_model=os.getenv("SECURLY_AI_MODEL", "ilmu-glm-5.3" if is_ilmu else "gpt-4o-mini"),
             ai_base_url=os.getenv(
-                "SECURLY_AI_BASE_URL", "https://api.openai.com/v1"
+                "SECURLY_AI_BASE_URL", "https://api.ilmu.ai/v1" if is_ilmu else "https://api.openai.com/v1"
             ).rstrip("/"),
             vt_api_key=os.getenv("SECURLY_VT_API_KEY", ""),
+            sandbox_provider=os.getenv("SECURLY_SANDBOX_PROVIDER", "virustotal").lower(),
+            metadefender_api_key=os.getenv("SECURLY_METADEFENDER_API_KEY", ""),
+            malwareanalyzer_api_key=os.getenv("SECURLY_MALWAREANALYZER_API_KEY", ""),
             vt_private_scanning_enabled=os.getenv(
                 "SECURLY_VT_PRIVATE_SCANNING_ENABLED", "false"
             ).lower()

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../domain/models/consent_models.dart';
@@ -47,6 +47,8 @@ class AppController extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
   bool _notificationAccessGranted = false;
   bool _monitoringEnabled = false;
+  bool _notificationsEnabled = true;
+  String? _pendingAlertId;
   List<MonitoredAppOption> _monitoredApps =
       List.of(PlatformBridge.defaultMonitoredApps);
   String _preferredLanguage = 'Auto (EN + BM)';
@@ -69,11 +71,12 @@ class AppController extends ChangeNotifier {
   ThemeMode get themeMode => _themeMode;
   bool get notificationAccessGranted => _notificationAccessGranted;
   bool get monitoringEnabled => _monitoringEnabled;
+  bool get notificationsEnabled => _notificationsEnabled;
+  String? get pendingAlertId => _pendingAlertId;
   List<MonitoredAppOption> get monitoredApps =>
       List.unmodifiable(_monitoredApps);
   String get preferredLanguage => _preferredLanguage;
   int get retentionDays => _retentionDays;
-  String get backendBaseUrl => _apiClient.baseUrl;
   AuthSession? get session => _session;
   bool get isAuthenticated => _session != null && _apiClient.isAuthenticated;
   String? get authError => _authError;
@@ -101,26 +104,38 @@ class AppController extends ChangeNotifier {
       receiveSharedItem(initialShare);
     }
 
+    _pendingAlertId = await _platformBridge.consumePendingAlertId();
+
     _shareSub = _platformBridge.sharedItemsStream().listen(receiveSharedItem);
     _notificationSub = _platformBridge
         .notificationPreviewsStream()
         .listen(_handleNotificationPreview);
   }
 
+  /// Marks a deep-linked alert as consumed (after the UI has routed to it).
+  void clearPendingAlertId() {
+    _pendingAlertId = null;
+    notifyListeners();
+  }
+
+  /// Test hook simulating consumption of the alert ID handed over by the
+  /// native side when the user taps a Securly warning notification.
+  @visibleForTesting
+  Future<void> debugConsumePendingAlertId() async {
+    _pendingAlertId = await _platformBridge.consumePendingAlertId();
+    notifyListeners();
+  }
+
   Future<void> refreshPlatformState() async {
     _notificationAccessGranted =
         await _platformBridge.isNotificationAccessEnabled();
     _monitoringEnabled = await _platformBridge.isMonitoringEnabled();
+    _notificationsEnabled = await _platformBridge.areNotificationsEnabled();
     notifyListeners();
   }
 
   void setThemeMode(ThemeMode mode) {
     _themeMode = mode;
-    notifyListeners();
-  }
-
-  void setBackendBaseUrl(String url) {
-    _apiClient.setBaseUrl(url);
     notifyListeners();
   }
 
@@ -155,11 +170,15 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return true;
     } on ApiException catch (e) {
-      _authError = e.message;
+      _authError = switch (e.statusCode) {
+        409 => 'An account already exists for this email. Sign in instead.',
+        422 => 'Check your email and use a password with at least 8 characters.',
+        _ => 'Couldn’t create your account right now. Please try again.',
+      };
       notifyListeners();
       return false;
-    } catch (e) {
-      _authError = 'Could not reach backend: $e';
+    } catch (_) {
+      _authError = 'Couldn’t connect to Securly. Please try again.';
       notifyListeners();
       return false;
     }
@@ -174,11 +193,14 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return true;
     } on ApiException catch (e) {
-      _authError = e.message;
+      _authError = switch (e.statusCode) {
+        401 || 422 => 'Check your email and password and try again.',
+        _ => 'Couldn’t sign in right now. Please try again.',
+      };
       notifyListeners();
       return false;
-    } catch (e) {
-      _authError = 'Could not reach backend: $e';
+    } catch (_) {
+      _authError = 'Couldn’t connect to Securly. Please try again.';
       notifyListeners();
       return false;
     }
@@ -198,6 +220,13 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setMonitoringEnabled(bool enabled) async {
+    if (enabled) {
+      // Warning notifications are silently blocked on Android 13+ without
+      // this runtime permission, so request it before arming monitoring.
+      await _platformBridge.requestNotificationPermission();
+      _notificationsEnabled =
+          await _platformBridge.areNotificationsEnabled();
+    }
     _monitoringEnabled = enabled;
     await _platformBridge.setMonitoringEnabled(enabled);
     notifyListeners();
@@ -232,6 +261,11 @@ class AppController extends ChangeNotifier {
     if (item == null) return null;
     _activeSharedItem = item;
     return runPreliminaryScan(item);
+  }
+
+  void selectScan(LocalScanEntry entry) {
+    _latestScan = entry;
+    notifyListeners();
   }
 
   void receiveSharedItem(ScanItem item) {
@@ -306,12 +340,18 @@ class AppController extends ChangeNotifier {
       _startPolling(investigationId);
       return investigationId;
     } on ApiException catch (e) {
-      _investigationError = e.message;
+      _investigationError = switch (e.statusCode) {
+        400 => 'Securly couldn’t check this item. Try a different message, link, or file.',
+        401 => 'Please sign in again to run this check.',
+        413 => 'This file is too large to check.',
+        429 => 'Too many checks at once. Please try again in a moment.',
+        _ => 'Couldn’t start the check. Please try again.',
+      };
       _isSubmitting = false;
       notifyListeners();
       return null;
-    } catch (e) {
-      _investigationError = 'Failed to submit investigation: $e';
+    } catch (_) {
+      _investigationError = 'Couldn’t connect to Securly. Please try again.';
       _isSubmitting = false;
       notifyListeners();
       return null;
@@ -338,15 +378,14 @@ class AppController extends ChangeNotifier {
         _pollTimer?.cancel();
         await refreshHistory();
       }
-    } catch (e) {
-      _investigationError = 'Status check failed: $e';
+    } catch (_) {
+      _investigationError = 'Couldn’t update the check. Try refreshing.';
       _pollTimer?.cancel();
       notifyListeners();
     }
   }
 
   Future<void> refreshHistory({String? query, String? verdictFilter}) async {
-    if (!isAuthenticated) return;
     _historyLoading = true;
     notifyListeners();
     try {
@@ -368,8 +407,8 @@ class AppController extends ChangeNotifier {
       _activeInvestigation = report;
       notifyListeners();
       return report;
-    } catch (e) {
-      _investigationError = 'Failed to load report: $e';
+    } catch (_) {
+      _investigationError = 'Couldn’t open the results. Please try again.';
       notifyListeners();
       return null;
     }
@@ -385,11 +424,24 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Test hook simulating a replayed notification payload, as the native
+  /// side delivers stored alerts when the Flutter UI re-attaches.
+  @visibleForTesting
+  void debugHandleNotificationPreview(Map<String, dynamic> raw) =>
+      _handleNotificationPreview(raw);
+
   void _handleNotificationPreview(Map<String, dynamic> raw) {
     final title = raw['title'] as String? ?? '';
     final body = raw['bodyPreview'] as String? ?? '';
     final combined = '$title\n$body'.trim();
     if (combined.isEmpty) return;
+
+    final id = raw['id'] as String? ??
+        DateTime.now().microsecondsSinceEpoch.toString();
+
+    // Persisted-alert replay after restart can re-deliver an alert the
+    // controller already holds; keep the original to avoid duplicates.
+    if (_notificationAlerts.any((alert) => alert.id == id)) return;
 
     final assessment = _detector.analyzeText(
       combined,
@@ -397,8 +449,7 @@ class AppController extends ChangeNotifier {
     );
 
     final alert = NotificationAlert(
-      id: raw['id'] as String? ??
-          DateTime.now().microsecondsSinceEpoch.toString(),
+      id: id,
       packageName: raw['packageName'] as String? ?? 'unknown',
       appLabel: raw['appLabel'] as String? ?? 'Messaging App',
       title: title,
@@ -408,6 +459,76 @@ class AppController extends ChangeNotifier {
     );
 
     _notificationAlerts.insert(0, alert);
+    notifyListeners();
+
+    // Automatic AI link check: when a flagged notification contains a URL,
+    // submit ONLY the URL (never the message text) for backend AI analysis
+    // so the user gets a verdict without pasting anything manually.
+    if (assessment.isSuspicious && assessment.extractedUrls.isNotEmpty) {
+      _autoInvestigateAlertUrl(alert, assessment.extractedUrls.first);
+    }
+  }
+
+  Future<void> _autoInvestigateAlertUrl(
+    NotificationAlert alert,
+    String url,
+  ) async {
+    // Account-less flow: the API client sends X-Device-ID so the backend
+    // provisions an anonymous device user. No sign-in needed.
+    try {
+      final item = ScanItem(
+        id: 'notif_${alert.id}',
+        contentType: ScanContentType.url,
+        createdAt: DateTime.now(),
+        url: url,
+        sourceLabel: 'Auto Link Check (${alert.appLabel})',
+      );
+      final investigationId = await _apiClient.submitInvestigation(item: item);
+      _updateAlert(alert.id, (a) => a.copyWith(investigationId: investigationId));
+
+      // Poll until the AI verdict arrives, then attach it to the alert.
+      for (var attempt = 0; attempt < 20; attempt++) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        final report = await _apiClient.getInvestigation(investigationId);
+        if (report.isTerminal) {
+          // Non-technical display: keep only the first sentence of the AI
+          // explanation so warnings stay short and readable.
+          final fullSummary = report.summary.trim();
+          final firstSentence = fullSummary.contains('. ')
+              ? fullSummary.substring(0, fullSummary.indexOf('. ') + 1)
+              : fullSummary;
+
+          // Per-agent findings from the backend swarm ("How we checked this").
+          final agentFindings = [
+            for (final e in report.evidence)
+              if (e.source.startsWith('agent_') && e.detail.isNotEmpty)
+                (e.title, e.detail),
+          ];
+
+          _updateAlert(
+            alert.id,
+            (a) => a.copyWith(
+              aiVerdict: report.verdict.label,
+              aiSummary: firstSentence,
+              aiRiskLevel: report.riskLevel,
+              agentFindings: agentFindings,
+            ),
+          );
+          return;
+        }
+      }
+    } catch (_) {
+      // AI verdict is an enhancement; the offline warning already stands.
+    }
+  }
+
+  void _updateAlert(
+    String alertId,
+    NotificationAlert Function(NotificationAlert alert) transform,
+  ) {
+    final index = _notificationAlerts.indexWhere((a) => a.id == alertId);
+    if (index == -1) return;
+    _notificationAlerts[index] = transform(_notificationAlerts[index]);
     notifyListeners();
   }
 

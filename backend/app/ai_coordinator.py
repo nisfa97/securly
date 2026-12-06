@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +18,7 @@ from .sandbox.virustotal import (
     VirusTotalSandboxClient,
 )
 from .security import ApprovedScope, SecurityPolicyError, authorize_tool_call
+from .swarm import AgentSwarm, SwarmResult
 from .verdict_guard import (
     VERDICT_COULDNT_VERIFY,
     VERDICT_LIKELY_LEGITIMATE,
@@ -23,6 +26,8 @@ from .verdict_guard import (
     ValidatedAssessment,
     validate_verdict,
 )
+
+logger = logging.getLogger(__name__)
 
 
 SYSTEM_PROMPT = """You are Securly's Investigation Coordinator and Evidence Analyst.
@@ -32,7 +37,12 @@ CRITICAL SECURITY RULES:
 3. You may ONLY invoke the two declared tools: scan_approved_url and scan_approved_file, and ONLY for the exact approved items.
 4. Distinguish message social-engineering risk from URL/file technical risk (a legitimate bank URL does not make an OTP-harvesting message safe).
 5. Never assign 'Confirmed threat' unless corroborated by sandbox detections.
-6. Return valid JSON with keys: verdict, risk_level, summary, recommended_action."""
+
+OUTPUT STYLE (strict):
+- summary: ONE plain sentence, max 25 words, for a non-technical phone user. No jargon, no technical terms like TLD, HTTP, TLS, punycode, redirect chain. Say simply WHY it looks dangerous or why you are unsure.
+- recommended_action: ONE short instruction of what the user should do now, max 15 words.
+- Never mention sandbox, providers, API keys, or internal tooling in summary or recommended_action.
+- Return valid JSON with keys: verdict, risk_level, summary, recommended_action."""
 
 
 TOOL_DEFINITIONS = [
@@ -70,6 +80,33 @@ TOOL_DEFINITIONS = [
 ]
 
 
+def _extract_json_payload(content: str) -> str:
+    """Extract the JSON object from an LLM reply.
+
+    Chat providers frequently ignore `response_format: json_object` and wrap
+    the object in markdown fences or prefix it with prose, so locate the first
+    balanced ``{...}`` block instead of trusting raw ``json.loads``.
+    """
+    text = content.strip()
+    if text.startswith("{"):
+        return text
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if fenced:
+        return fenced.group(1)
+    start = text.find("{")
+    if start == -1:
+        raise ValueError("No JSON object found in AI response")
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    raise ValueError("Unbalanced JSON object in AI response")
+
+
 @dataclass
 class InvestigationOutcome:
     assessment: ValidatedAssessment
@@ -77,6 +114,7 @@ class InvestigationOutcome:
     file_report: FileSandboxReport | None
     ai_provider_used: str
     policy_violations: list[str]
+    swarm_result: SwarmResult | None = None
 
 
 class AICoordinator:
@@ -87,10 +125,12 @@ class AICoordinator:
         settings: Settings,
         sandbox: VirusTotalSandboxClient,
         http_client: httpx.AsyncClient | None = None,
+        swarm: AgentSwarm | None = None,
     ) -> None:
         self._settings = settings
         self._sandbox = sandbox
         self._http_client = http_client
+        self._swarm = swarm or AgentSwarm(settings, http_client)
 
     async def investigate(
         self,
@@ -147,7 +187,21 @@ class AICoordinator:
                 else:
                     file_report = res
 
-        # If AI API key is configured, call the AI coordinator to synthesize evidence;
+        # Preferred path: multi-agent swarm (Link + Message + File + Verdict
+        # agents), each returning a short plain-language finding.
+        swarm_result = await self._swarm.run(
+            submitted_text=submitted_text,
+            submitted_url=submitted_url,
+            url_report=url_report,
+            file_name=file_name,
+            file_mime=mime_type,
+            file_size=len(file_bytes) if file_bytes is not None else None,
+            file_sha256=(scope.approved_file_sha256 or (file_report.sha256 if file_report else None)),
+            file_sandbox_status=file_report.execution_status if file_report else None,
+            file_sandbox_malicious=file_report.malicious_count if file_report else 0,
+        )
+
+        # If AI is configured, call the AI coordinator to synthesize evidence;
         # otherwise use deterministic rule-based synthesis and report provider status honestly.
         ai_label = "Deterministic Policy Fallback (AI API key not configured)"
         proposed = self._fallback_synthesis(
@@ -157,8 +211,19 @@ class AICoordinator:
             policy_violations=policy_violations,
         )
 
-        if self._settings.ai_api_key and self._settings.ai_provider == "openai":
-            ai_result = await self._call_openai_synthesis(
+        if swarm_result is not None and swarm_result.used_ai:
+            provider_name = "ILMU" if self._settings.ai_provider == "ilmu" else "OpenAI"
+            ai_label = f"{provider_name} Agent Swarm (link+message+verdict)"
+            proposed = {
+                "verdict": swarm_result.verdict,
+                "risk_level": swarm_result.risk_level,
+                "summary": swarm_result.summary,
+                "recommended_action": swarm_result.recommended_action,
+            }
+        elif self._settings.ai_provider in {"openai", "ilmu"} and self._settings.ai_api_key:
+            provider_name = "ILMU" if self._settings.ai_provider == "ilmu" else "OpenAI"
+            ai_label = f"Deterministic Policy Fallback ({provider_name} request failed)"
+            ai_result = await self._call_chat_synthesis(
                 scope=scope,
                 submitted_text=submitted_text,
                 url_report=url_report,
@@ -167,7 +232,7 @@ class AICoordinator:
             )
             if ai_result is not None:
                 proposed = ai_result
-                ai_label = f"OpenAI ({self._settings.ai_model})"
+                ai_label = f"{provider_name} ({self._settings.ai_model})"
 
         validated = validate_verdict(
             proposed_verdict=proposed["verdict"],
@@ -184,9 +249,10 @@ class AICoordinator:
             file_report=file_report,
             ai_provider_used=ai_label,
             policy_violations=policy_violations,
+            swarm_result=swarm_result,
         )
 
-    async def _call_openai_synthesis(
+    async def _call_chat_synthesis(
         self,
         *,
         scope: ApprovedScope,
@@ -210,7 +276,7 @@ class AICoordinator:
         )
 
         try:
-            client = self._http_client or httpx.AsyncClient(timeout=25)
+            client = self._http_client or httpx.AsyncClient(timeout=90)
             should_close = self._http_client is None
             try:
                 resp = await client.post(
@@ -231,7 +297,7 @@ class AICoordinator:
                 )
                 resp.raise_for_status()
                 content = resp.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(content)
+                parsed = json.loads(_extract_json_payload(content))
                 return {
                     "verdict": str(parsed.get("verdict", VERDICT_COULDNT_VERIFY)),
                     "risk_level": str(parsed.get("risk_level", "unknown")),
@@ -242,6 +308,7 @@ class AICoordinator:
                 if should_close:
                     await client.aclose()
         except Exception:
+            logger.exception("AI chat synthesis failed; using deterministic fallback")
             return None
 
     def _fallback_synthesis(

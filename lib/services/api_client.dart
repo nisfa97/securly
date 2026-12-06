@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import '../domain/models/investigation_models.dart';
@@ -30,20 +31,34 @@ class AuthSession {
 /// Typed HTTP client for communicating with the Securly FastAPI backend.
 class SecurlyApiClient {
   SecurlyApiClient({
-    String baseUrl = 'http://10.0.2.2:8000',
+    String? baseUrl,
     HttpClient? httpClient,
-  })  : _baseUrl = _normalizeBaseUrl(baseUrl),
+  })  : _baseUrl = _normalizeBaseUrl(baseUrl ?? _defaultBaseUrl),
         _httpClient = httpClient ?? HttpClient();
 
-  String _baseUrl;
+  static String get _defaultBaseUrl {
+    const configuredUrl = String.fromEnvironment('SECURLY_SERVICE_URL');
+    if (configuredUrl.isNotEmpty) return configuredUrl;
+    return Platform.isAndroid ? 'http://10.0.2.2:8000' : 'http://127.0.0.1:8000';
+  }
+
+  final String _baseUrl;
   final HttpClient _httpClient;
   String? _accessToken;
+  String? _deviceId;
 
-  String get baseUrl => _baseUrl;
   bool get isAuthenticated => _accessToken != null && _accessToken!.isNotEmpty;
 
-  void setBaseUrl(String url) {
-    _baseUrl = _normalizeBaseUrl(url);
+  /// Stable identifier for account-less automatic link checks. The backend
+  /// provisions an anonymous device user from this ID; no sign-in required.
+  String get deviceId {
+    return _deviceId ??= _generateDeviceId();
+  }
+
+  String _generateDeviceId() {
+    final rand = Random.secure();
+    final bytes = List<int>.generate(12, (_) => rand.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
   void setAccessToken(String? token) {
@@ -105,6 +120,7 @@ class SecurlyApiClient {
     final uri = Uri.parse('$_baseUrl/api/v1/investigations');
     final request = await _httpClient.postUrl(uri);
     _applyAuth(request);
+    _applyDeviceId(request);
 
     final boundary = '----SecurlyBoundary${DateTime.now().microsecondsSinceEpoch}';
     request.headers.set(
@@ -168,6 +184,7 @@ class SecurlyApiClient {
         .replace(queryParameters: params.isEmpty ? null : params);
     final request = await _httpClient.getUrl(uri);
     _applyAuth(request);
+    _applyDeviceId(request);
     final response = await request.close();
     final json = await _decodeResponse(response);
     final items = json['items'] as List<dynamic>? ?? const [];
@@ -181,6 +198,7 @@ class SecurlyApiClient {
     final uri = Uri.parse('$_baseUrl/api/v1/investigations/$investigationId');
     final request = await _httpClient.deleteUrl(uri);
     _applyAuth(request);
+    _applyDeviceId(request);
     final response = await request.close();
     if (response.statusCode >= 400) {
       await _decodeResponse(response);
@@ -193,6 +211,7 @@ class SecurlyApiClient {
     final uri = Uri.parse('$_baseUrl$path');
     final request = await _httpClient.getUrl(uri);
     _applyAuth(request);
+    _applyDeviceId(request);
     final response = await request.close();
     return _decodeResponse(response);
   }
@@ -226,6 +245,12 @@ class SecurlyApiClient {
   void _applyAuth(HttpClientRequest request) {
     if (_accessToken != null && _accessToken!.isNotEmpty) {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_accessToken');
+    }
+  }
+
+  void _applyDeviceId(HttpClientRequest request) {
+    if (_accessToken == null || _accessToken!.isEmpty) {
+      request.headers.set('X-Device-ID', deviceId);
     }
   }
 

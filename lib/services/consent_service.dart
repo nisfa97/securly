@@ -4,8 +4,8 @@ import '../domain/models/scan_models.dart';
 /// Builds per-item consent disclosures and enforces zero-upload on decline.
 class ConsentService {
   ConsentService({
-    this.aiProviderName = 'Securly Backend AI Coordinator',
-    this.sandboxProviderName = 'VirusTotal Private Scanning (Isolated Sandbox)',
+    this.aiProviderName = 'Securly may use AI to help explain the findings.',
+    this.sandboxProviderName = 'Eligible links or files may be checked by VirusTotal.',
     this.defaultRetentionLabel = '7 days (configurable in Settings)',
   });
 
