@@ -31,6 +31,8 @@ class Settings:
     vt_api_key: str
     vt_private_scanning_enabled: bool
     vt_timeout_seconds: int
+    isolated_sandbox_enabled: bool
+    isolated_sandbox_url: str
     sandbox_provider: str
     metadefender_api_key: str
     malwareanalyzer_api_key: str
@@ -42,7 +44,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         _load_dotenv_if_present()
         provider = os.getenv("SECURLY_AI_PROVIDER", "ilmu").lower()
-        is_ilmu = provider == "ilmu"
+        is_ilmu_or_glm = provider in {"ilmu", "glm"}
         return cls(
             env=os.getenv("SECURLY_ENV", "development"),
             secret_key=os.getenv(
@@ -51,11 +53,19 @@ class Settings:
             database_path=os.getenv("SECURLY_DATABASE_PATH", "./securly.db"),
             ai_provider=provider,
             ai_api_key=os.getenv("SECURLY_AI_API_KEY", ""),
-            ai_model=os.getenv("SECURLY_AI_MODEL", "ilmu-glm-5.3" if is_ilmu else "gpt-4o-mini"),
+            ai_model=os.getenv(
+                "SECURLY_AI_MODEL",
+                "glm-4-plus" if provider == "glm" else ("ilmu-glm-5.3" if is_ilmu_or_glm else "gpt-4o-mini"),
+            ),
             ai_base_url=os.getenv(
-                "SECURLY_AI_BASE_URL", "https://api.ilmu.ai/v1" if is_ilmu else "https://api.openai.com/v1"
+                "SECURLY_AI_BASE_URL",
+                "https://open.bigmodel.cn/api/paas/v4"
+                if provider == "glm"
+                else ("https://api.ilmu.ai/v1" if is_ilmu_or_glm else "https://api.openai.com/v1"),
             ).rstrip("/"),
             vt_api_key=os.getenv("SECURLY_VT_API_KEY", ""),
+            isolated_sandbox_enabled=os.getenv("SECURLY_ISOLATED_SANDBOX_ENABLED", "false").lower() == "true",
+            isolated_sandbox_url=os.getenv("SECURLY_ISOLATED_SANDBOX_URL", "http://sandbox-runner:9000").rstrip("/"),
             sandbox_provider=os.getenv("SECURLY_SANDBOX_PROVIDER", "virustotal").lower(),
             metadefender_api_key=os.getenv("SECURLY_METADEFENDER_API_KEY", ""),
             malwareanalyzer_api_key=os.getenv("SECURLY_MALWAREANALYZER_API_KEY", ""),

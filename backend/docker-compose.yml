@@ -1,0 +1,35 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      SECURLY_ISOLATED_SANDBOX_URL: http://sandbox-runner:9000
+    depends_on:
+      - sandbox-runner
+    networks:
+      - securly_internal
+
+  sandbox-runner:
+    build:
+      context: ./sandbox_runner
+      dockerfile: Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    networks:
+      - securly_internal
+
+networks:
+  securly_internal:
+    internal: true

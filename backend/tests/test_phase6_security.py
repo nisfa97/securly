@@ -342,3 +342,53 @@ def test_retention_purge_and_rate_limiting(tmp_path: Path) -> None:
             for _ in range(6)
         ]
         assert 429 in statuses
+
+
+@pytest.mark.asyncio
+async def test_isolated_script_sandbox_client(tmp_path: Path) -> None:
+    from app.sandbox.isolated_runner import IsolatedScriptSandboxClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/run-script":
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "file_name": body["file_name"],
+                    "sha256": body["expected_sha256"],
+                    "execution_status": "executed",
+                    "exit_code": 0,
+                    "observable_behaviors": ["Executed in isolated container (exit=0)"],
+                },
+            )
+        return httpx.Response(404)
+
+    cfg = Settings(
+        env="test",
+        secret_key="test-secret-key-32-bytes-minimum!!",
+        database_path=str(tmp_path / "sbx.db"),
+        ai_provider="glm",
+        ai_api_key="",
+        ai_model="glm-4-plus",
+        ai_base_url="https://open.bigmodel.cn/api/paas/v4",
+        vt_api_key="",
+        vt_private_scanning_enabled=False,
+        vt_timeout_seconds=5,
+        isolated_sandbox_enabled=True,
+        isolated_sandbox_url="http://sandbox-runner:9000",
+        sandbox_provider="virustotal",
+        metadefender_api_key="",
+        malwareanalyzer_api_key="",
+        default_retention_days=7,
+        rate_limit_per_minute=5,
+        max_file_size_bytes=1024 * 1024,
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        runner = IsolatedScriptSandboxClient(cfg, http_client=client)
+        report = await runner.scan_script(
+            file_name="harmless.py",
+            file_bytes=b"print('ok')\n",
+            mime_type="text/x-python",
+        )
+        assert report.execution_status == "executed"
+        assert "Executed in isolated container (exit=0)" in report.observable_behaviors

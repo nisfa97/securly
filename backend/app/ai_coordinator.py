@@ -212,7 +212,11 @@ class AICoordinator:
         )
 
         if swarm_result is not None and swarm_result.used_ai:
-            provider_name = "ILMU" if self._settings.ai_provider == "ilmu" else "OpenAI"
+            provider_name = (
+                "ILMU"
+                if self._settings.ai_provider == "ilmu"
+                else ("GLM" if self._settings.ai_provider == "glm" else "OpenAI")
+            )
             ai_label = f"{provider_name} Agent Swarm (link+message+verdict)"
             proposed = {
                 "verdict": swarm_result.verdict,
