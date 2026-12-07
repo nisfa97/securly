@@ -104,12 +104,15 @@ class AppController extends ChangeNotifier {
       receiveSharedItem(initialShare);
     }
 
-    _pendingAlertId = await _platformBridge.consumePendingAlertId();
-
     _shareSub = _platformBridge.sharedItemsStream().listen(receiveSharedItem);
     _notificationSub = _platformBridge
         .notificationPreviewsStream()
         .listen(_handleNotificationPreview);
+
+    _pendingAlertId = await _platformBridge.consumePendingAlertId();
+    if (_pendingAlertId != null) {
+      notifyListeners();
+    }
   }
 
   /// Marks a deep-linked alert as consumed (after the UI has routed to it).
@@ -131,6 +134,17 @@ class AppController extends ChangeNotifier {
         await _platformBridge.isNotificationAccessEnabled();
     _monitoringEnabled = await _platformBridge.isMonitoringEnabled();
     _notificationsEnabled = await _platformBridge.areNotificationsEnabled();
+
+    final resumedShare = await _platformBridge.consumeInitialSharedItem();
+    if (resumedShare != null) {
+      receiveSharedItem(resumedShare);
+    }
+
+    final resumedAlertId = await _platformBridge.consumePendingAlertId();
+    if (resumedAlertId != null) {
+      _pendingAlertId = resumedAlertId;
+    }
+
     notifyListeners();
   }
 

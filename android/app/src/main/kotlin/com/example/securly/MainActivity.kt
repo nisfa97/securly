@@ -52,7 +52,7 @@ class MainActivity : FlutterActivity() {
         val item = extractSharedItem(intent) ?: return
         val sink = shareEventSink
         if (sink != null) {
-            sink.success(item)
+            runOnUiThread { sink.success(item) }
         } else {
             initialSharedItem = item
         }
@@ -244,31 +244,60 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractSharedItem(intent: Intent?): Map<String, Any?>? {
-        if (intent == null || intent.action != Intent.ACTION_SEND) return null
+        if (intent == null) return null
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) {
+            return null
+        }
         val type = intent.type ?: "text/plain"
 
-        if (type.startsWith("text/")) {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
-            val urlMatch = URL_REGEX.find(sharedText)?.value
-            val isPureUrl = urlMatch != null && sharedText == urlMatch
+        // Read CharSequence (handles SpannableString from Chrome/WhatsApp/Telegram)
+        val charSeqText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
+            ?: intent.getStringArrayListExtra(Intent.EXTRA_TEXT)?.firstOrNull()?.trim()
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.trim()
+
+        if (type.startsWith("text/") && !charSeqText.isNullOrEmpty()) {
+            val urlMatch = URL_REGEX.find(charSeqText)?.value
+            val isPureUrl = urlMatch != null && charSeqText == urlMatch
             return mapOf(
                 "id" to UUID.randomUUID().toString(),
                 "contentType" to if (isPureUrl) "url" else "text",
-                "textContent" to if (isPureUrl) null else sharedText,
+                "textContent" to if (isPureUrl) null else charSeqText,
                 "url" to urlMatch,
                 "sourceLabel" to "Android Share-to-Scan",
             )
         }
 
-        val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        val uri: Uri? = if (action == Intent.ACTION_SEND_MULTIPLE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.firstOrNull()
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.firstOrNull()
+            }
         } else {
-            @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+        } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
 
         if (uri != null) {
             return buildFileMap(uri, sourceLabel = "Android Share-to-Scan", mimeOverride = type)
+        }
+
+        if (!charSeqText.isNullOrEmpty()) {
+            val urlMatch = URL_REGEX.find(charSeqText)?.value
+            val isPureUrl = urlMatch != null && charSeqText == urlMatch
+            return mapOf(
+                "id" to UUID.randomUUID().toString(),
+                "contentType" to if (isPureUrl) "url" else "text",
+                "textContent" to if (isPureUrl) null else charSeqText,
+                "url" to urlMatch,
+                "sourceLabel" to "Android Share-to-Scan",
+            )
         }
         return null
     }
