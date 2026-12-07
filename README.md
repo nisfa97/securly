@@ -1,5 +1,9 @@
 # Securly — AI-Powered Scam Detector with Private Investigation Sandbox
 
+Securly was built by peonyio, a team of four students studying at Universiti Kuala Lumpur Malaysian Institute of Information Technology (UniKL MIIT). We teamed up because we share a real interest in mobile apps, AI, and keeping people safe online.
+
+Growing up and studying in Malaysia, we've all seen how common digital scams have become in our daily lives—whether it's fake delivery texts, sketchy links in WhatsApp groups, or disguised files sent on Telegram in English, Bahasa Melayu, or Manglish. Between the four of us, we split the work across Flutter and Android development, the FastAPI backend, the AI agents, and the malware sandbox. Our goal was simple: build something that catches scams before people tap on them, while keeping their private messages strictly on their own phones.
+
 Securly is a privacy-first Flutter mobile application (Android pilot, iOS-ready architecture) paired with a FastAPI backend, a multi-agent AI swarm, and an isolated detonation sandbox to detect scams, phishing URLs, and suspicious files across **English**, **Bahasa Melayu**, and **mixed-language** conversations.
 
 When a scam message arrives in WhatsApp, Telegram, or SMS, Securly reads the notification, warns you instantly, and — without any sign-in or user input — has its AI agents verify the link or file and deliver a plain-language verdict.
