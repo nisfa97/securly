@@ -336,10 +336,18 @@ def test_retention_purge_and_rate_limiting(tmp_path: Path) -> None:
         purged = db.purge_expired_investigations()
         assert purged >= 1
 
-        # Verify rate limiting (rate_limit_per_minute=5)
+        # Verify rate limiting on investigation submissions (rate_limit_per_minute=5)
         statuses = [
-            client.get("/api/v1/investigations", headers=headers).status_code
-            for _ in range(6)
+            client.post(
+                "/api/v1/investigations",
+                headers=headers,
+                data={
+                    "content_type": "text",
+                    "consent_approved": "true",
+                    "submitted_text": f"Test message {i}",
+                },
+            ).status_code
+            for i in range(6)
         ]
         assert 429 in statuses
 

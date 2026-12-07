@@ -144,11 +144,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired token.",
             )
-        if not limiter.check(user_id):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded. Please wait before submitting another request.",
-            )
         with db.connect() as conn:
             row = conn.execute(
                 "SELECT id, email, preferred_language, retention_days, created_at FROM users WHERE id = ?",
@@ -423,6 +418,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile | None = File(default=None),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        if not limiter.check(user["id"]):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded. Please wait before submitting another request.",
+            )
         if not consent_approved:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
