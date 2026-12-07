@@ -7,10 +7,11 @@ import '../domain/models/investigation_models.dart';
 import '../domain/models/scan_models.dart';
 
 class ApiException implements Exception {
-  ApiException(this.statusCode, this.message);
+  ApiException(this.statusCode, this.message, {this.retryAfter});
 
   final int statusCode;
   final String message;
+  final Duration? retryAfter;
 
   @override
   String toString() => 'ApiException($statusCode): $message';
@@ -258,14 +259,27 @@ class SecurlyApiClient {
     final raw = await utf8.decoder.bind(response).join();
     Map<String, dynamic> decoded = {};
     if (raw.isNotEmpty) {
-      final parsed = jsonDecode(raw);
-      if (parsed is Map<String, dynamic>) {
-        decoded = parsed;
+      try {
+        final parsed = jsonDecode(raw);
+        if (parsed is Map<String, dynamic>) {
+          decoded = parsed;
+        }
+      } on FormatException {
+        if (response.statusCode < 400) rethrow;
       }
     }
     if (response.statusCode >= 400) {
       final detail = decoded['detail']?.toString() ?? 'Request failed';
-      throw ApiException(response.statusCode, detail);
+      final retrySeconds = int.tryParse(
+        response.headers.value(HttpHeaders.retryAfterHeader) ?? '',
+      );
+      throw ApiException(
+        response.statusCode,
+        detail,
+        retryAfter: retrySeconds != null && retrySeconds > 0
+            ? Duration(seconds: retrySeconds)
+            : null,
+      );
     }
     return decoded;
   }

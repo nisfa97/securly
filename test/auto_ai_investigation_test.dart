@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,8 @@ class FakeApiClient extends SecurlyApiClient {
   FakeApiClient() : super(baseUrl: 'http://test.invalid');
 
   final List<ScanItem> submitted = <ScanItem>[];
+  Completer<InvestigationReport>? firstStatus;
+  int statusCalls = 0;
 
   @override
   Future<String> submitInvestigation({
@@ -26,6 +29,7 @@ class FakeApiClient extends SecurlyApiClient {
 
   @override
   Future<InvestigationReport> getInvestigation(String investigationId) async {
+    if (++statusCalls == 1 && firstStatus != null) return firstStatus!.future;
     return InvestigationReport(
       investigationId: investigationId,
       contentType: 'url',
@@ -46,6 +50,12 @@ class FakeApiClient extends SecurlyApiClient {
   }
 
   @override
+  Future<List<InvestigationHistoryItem>> listInvestigations({
+    String? query,
+    String? verdictFilter,
+  }) async => [];
+
+  @override
   Future<AuthSession> login({
     required String email,
     required String password,
@@ -58,6 +68,45 @@ class FakeApiClient extends SecurlyApiClient {
 }
 
 void main() {
+  testWidgets('manual check retries a 429 without submitting again', (
+    WidgetTester tester,
+  ) async {
+    final firstStatus = Completer<InvestigationReport>();
+    final api = FakeApiClient()..firstStatus = firstStatus;
+    final controller = AppController(apiClient: api);
+    addTearDown(controller.dispose);
+
+    final submitted = controller.submitApprovedInvestigation(
+      ScanItem(
+        id: 'manual-check',
+        contentType: ScanContentType.text,
+        createdAt: DateTime.now(),
+        sourceLabel: 'Quick check',
+        textContent: 'Test message',
+      ),
+    );
+    await tester.pump();
+    await controller.pollInvestigationOnce('inv-auto-1');
+    expect(api.statusCalls, 1);
+
+    firstStatus.completeError(
+      ApiException(429, 'Try again', retryAfter: const Duration(seconds: 8)),
+    );
+    await tester.pump();
+    expect(await submitted, 'inv-auto-1');
+    expect(controller.investigationError, isNull);
+    await tester.pump(const Duration(seconds: 7));
+    await controller.pollInvestigationOnce('inv-auto-1');
+    expect(api.statusCalls, 1);
+
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.statusCalls, 2);
+    expect(api.submitted, hasLength(1));
+    expect(controller.activeInvestigation?.isTerminal, isTrue);
+    await tester.pump(const Duration(seconds: 10));
+    expect(api.statusCalls, 2);
+  });
+
   testWidgets(
     'suspicious notification with a link is auto-investigated by the AI without user input',
     (WidgetTester tester) async {
@@ -65,7 +114,8 @@ void main() {
         notificationAccessEnabled: true,
         monitoringEnabled: true,
       );
-      final api = FakeApiClient();
+      final firstStatus = Completer<InvestigationReport>();
+      final api = FakeApiClient()..firstStatus = firstStatus;
       final controller = AppController(platformBridge: bridge, apiClient: api);
       await controller.initialize();
 
@@ -91,9 +141,16 @@ void main() {
       final alert = controller.notificationAlerts.first;
       expect(alert.investigationId, 'inv-auto-1');
 
-      // Wait for the polling loop to attach the AI verdict.
       await tester.pump(const Duration(seconds: 4));
+      expect(api.statusCalls, 1);
+      firstStatus.completeError(ApiException(429, 'Try again'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      expect(api.statusCalls, 1);
+      await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
+      expect(api.statusCalls, 2);
+      expect(api.submitted, hasLength(1));
 
       final updated = controller.notificationAlerts
           .firstWhere((a) => a.id == 'ai_1');

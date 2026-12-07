@@ -59,6 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = Database(cfg.database_path)
     db.run_migrations()
     limiter = RateLimiter(max_requests=cfg.rate_limit_per_minute, window_seconds=60)
+    status_limiter = RateLimiter(max_requests=60, window_seconds=60)
     if cfg.sandbox_provider == "metadefender":
         from .sandbox.metadefender import MetaDefenderSandboxClient
 
@@ -83,9 +84,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    def get_current_user(
-        authorization: str | None = Header(default=None),
-        x_device_id: str | None = Header(default=None),
+    def resolve_current_user(
+        authorization: str | None,
+        x_device_id: str | None,
+        device_limiter: RateLimiter,
     ) -> dict[str, Any]:
         # Auto notification link checks run without an account: the app
         # sends a stable random device ID instead of a session token.
@@ -96,10 +98,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid device ID.",
                 )
-            if not limiter.check(f"device:{device_key}"):
+            retry_after = device_limiter.record_request(f"device:{device_key}")
+            if retry_after is not None:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Rate limit exceeded. Please wait before submitting another request.",
+                    detail="Rate limit exceeded. Please wait before sending another request.",
+                    headers={"Retry-After": str(retry_after)},
                 )
             device_user_id = f"device_{device_key}"
             # Full key in the email keeps it unique per device (a truncated
@@ -156,6 +160,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="User not found.",
             )
         return dict(row)
+
+    def get_current_user(
+        authorization: str | None = Header(default=None),
+        x_device_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        return resolve_current_user(authorization, x_device_id, limiter)
+
+    def get_polling_user(
+        authorization: str | None = Header(default=None),
+        x_device_id: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        return resolve_current_user(authorization, x_device_id, status_limiter)
 
     async def _run_investigation_job(
         *,
@@ -419,10 +435,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile | None = File(default=None),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        if not limiter.check(user["id"]):
+        retry_after = limiter.record_request(user["id"])
+        if retry_after is not None:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Rate limit exceeded. Please wait before submitting another request.",
+                headers={"Retry-After": str(retry_after)},
             )
         if not consent_approved:
             raise HTTPException(
@@ -560,7 +578,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/v1/investigations/{investigation_id}")
     def get_investigation(
         investigation_id: str,
-        user: dict[str, Any] = Depends(get_current_user),
+        user: dict[str, Any] = Depends(get_polling_user),
     ) -> dict[str, Any]:
         with db.connect() as conn:
             row = conn.execute(

@@ -7,11 +7,13 @@ import json
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import security
 from app.ai_coordinator import AICoordinator
 from app.config import Settings
 from app.db import Database
@@ -350,6 +352,43 @@ def test_retention_purge_and_rate_limiting(tmp_path: Path) -> None:
             for i in range(6)
         ]
         assert 429 in statuses
+
+
+def test_anonymous_status_polls_have_their_own_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Control only the application's clock, leaving TestClient's clock alone.
+    now = 100.0
+    monkeypatch.setattr(security, "time", SimpleNamespace(monotonic=lambda: now))
+    cfg = _settings(tmp_path, vt_key="")
+    headers = {"X-Device-ID": "status-test-device"}
+    message = {
+        "content_type": "text",
+        "consent_approved": "true",
+        "submitted_text": "Test message",
+    }
+    with TestClient(create_app(cfg)) as client:
+        submitted = client.post("/api/v1/investigations", headers=headers, data=message)
+        assert submitted.status_code == 202
+        path = f"/api/v1/investigations/{submitted.json()['investigation_id']}"
+
+        for _ in range(60):
+            assert client.get(path, headers=headers).status_code == 200
+        limited = client.get(path, headers=headers)
+        assert limited.status_code == 429
+        assert limited.headers["Retry-After"] == "60"
+
+        other_device = client.get(path, headers={"X-Device-ID": "different-device"})
+        assert other_device.status_code == 404
+        for _ in range(cfg.rate_limit_per_minute - 1):
+            submitted = client.post("/api/v1/investigations", headers=headers, data=message)
+            assert submitted.status_code == 202
+        submitted = client.post("/api/v1/investigations", headers=headers, data=message)
+        assert submitted.status_code == 429
+
+        now += 60
+        assert client.get(path, headers=headers).status_code == 200
 
 
 @pytest.mark.asyncio

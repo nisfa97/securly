@@ -12,6 +12,8 @@ import socket
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from math import ceil
+from threading import Lock
 from urllib.parse import urlparse
 
 
@@ -75,17 +77,20 @@ class RateLimiter:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = Lock()
 
-    def check(self, key: str) -> bool:
-        now = time.monotonic()
-        bucket = self._hits[key]
-        cutoff = now - self.window_seconds
-        while bucket and bucket[0] < cutoff:
-            bucket.popleft()
-        if len(bucket) >= self.max_requests:
-            return False
-        bucket.append(now)
-        return True
+    def record_request(self, key: str) -> int | None:
+        """Record an allowed request or return the seconds until a retry."""
+        with self._lock:
+            now = time.monotonic()
+            bucket = self._hits[key]
+            cutoff = now - self.window_seconds
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= self.max_requests:
+                return ceil(bucket[0] - cutoff) if bucket else self.window_seconds
+            bucket.append(now)
+            return None
 
 
 def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

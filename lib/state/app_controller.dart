@@ -43,6 +43,9 @@ class AppController extends ChangeNotifier {
   StreamSubscription<ScanItem>? _shareSub;
   StreamSubscription<Map<String, dynamic>>? _notificationSub;
   Timer? _pollTimer;
+  ({String investigationId, Object token})? _statusPoll;
+  static const _pollInterval = Duration(seconds: 2);
+  static const _pollRetryDelay = Duration(seconds: 5);
 
   ThemeMode _themeMode = ThemeMode.system;
   bool _notificationAccessGranted = false;
@@ -222,6 +225,7 @@ class AppController extends ChangeNotifier {
 
   void logout() {
     _pollTimer?.cancel();
+    _statusPoll = null;
     _session = null;
     _apiClient.setAccessToken(null);
     _historyItems = [];
@@ -350,8 +354,7 @@ class AppController extends ChangeNotifier {
       _isSubmitting = false;
       notifyListeners();
 
-      await pollInvestigationOnce(investigationId);
-      _startPolling(investigationId);
+      await pollInvestigationOnce(investigationId, retryOnError: true);
       return investigationId;
     } on ApiException catch (e) {
       _investigationError = switch (e.statusCode) {
@@ -372,30 +375,47 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _startPolling(String investigationId) {
+  Future<void> pollInvestigationOnce(
+    String investigationId, {
+    bool retryOnError = false,
+  }) async {
+    if (_statusPoll?.investigationId == investigationId) return;
     _pollTimer?.cancel();
-    if (_activeInvestigation?.isTerminal == true) {
-      refreshHistory();
-      return;
-    }
-    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
-      await pollInvestigationOnce(investigationId);
-    });
-  }
-
-  Future<void> pollInvestigationOnce(String investigationId) async {
+    final poll = (investigationId: investigationId, token: Object());
+    _statusPoll = poll;
+    Duration? nextPoll;
+    var rateLimited = false;
     try {
       final report = await _apiClient.getInvestigation(investigationId);
+      if (_statusPoll != poll) return;
       _activeInvestigation = report;
+      _investigationError = null;
       notifyListeners();
       if (report.isTerminal) {
-        _pollTimer?.cancel();
         await refreshHistory();
+      } else {
+        nextPoll = _pollInterval;
       }
-    } catch (_) {
-      _investigationError = 'Couldn’t update the check. Try refreshing.';
-      _pollTimer?.cancel();
-      notifyListeners();
+    } catch (error) {
+      if (_statusPoll != poll) return;
+      if (error is ApiException && error.statusCode == 429) {
+        rateLimited = true;
+        nextPoll = error.retryAfter ?? _pollRetryDelay;
+      } else {
+        if (retryOnError) nextPoll = _pollInterval;
+        _investigationError = 'Couldn’t update the check. Try refreshing.';
+        notifyListeners();
+      }
+    } finally {
+      if (_statusPoll == poll) {
+        if (!rateLimited) _statusPoll = null;
+        if (nextPoll != null) {
+          _pollTimer = Timer(nextPoll, () {
+            _statusPoll = null;
+            unawaited(pollInvestigationOnce(investigationId));
+          });
+        }
+      }
     }
   }
 
@@ -501,9 +521,19 @@ class AppController extends ChangeNotifier {
       _updateAlert(alert.id, (a) => a.copyWith(investigationId: investigationId));
 
       // Poll until the AI verdict arrives, then attach it to the alert.
+      const pollInterval = Duration(seconds: 3);
+      var nextPoll = pollInterval;
       for (var attempt = 0; attempt < 20; attempt++) {
-        await Future<void>.delayed(const Duration(seconds: 3));
-        final report = await _apiClient.getInvestigation(investigationId);
+        await Future<void>.delayed(nextPoll);
+        final InvestigationReport report;
+        try {
+          report = await _apiClient.getInvestigation(investigationId);
+        } on ApiException catch (error) {
+          if (error.statusCode != 429) rethrow;
+          nextPoll = error.retryAfter ?? _pollRetryDelay;
+          continue;
+        }
+        nextPoll = pollInterval;
         if (report.isTerminal) {
           // Non-technical display: keep only the first sentence of the AI
           // explanation so warnings stay short and readable.
@@ -549,6 +579,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _statusPoll = null;
     _shareSub?.cancel();
     _notificationSub?.cancel();
     super.dispose();
