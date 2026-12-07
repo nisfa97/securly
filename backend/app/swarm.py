@@ -131,23 +131,65 @@ class AgentSwarm:
             and bool(self._settings.ai_api_key)
         )
 
-    async def run(
+    async def run_stage1(
         self,
         *,
         submitted_text: str | None,
         submitted_url: str | None,
-        url_report: UrlSandboxReport | None,
         file_name: str | None = None,
         file_mime: str | None = None,
         file_size: int | None = None,
         file_sha256: str | None = None,
         file_sandbox_status: str | None = None,
         file_sandbox_malicious: int = 0,
-    ) -> SwarmResult | None:
-        """Run the swarm; returns None if the AI provider is unavailable."""
+    ) -> list[AgentFinding] | None:
+        """Run the content-judging agents only (no Verdict Agent).
+
+        These agents assess the submitted text/URL/file metadata itself and
+        do not need sandbox results, so the coordinator can run them while
+        the sandbox scan is still in progress. Returns None when the AI
+        provider is unavailable, or an empty list when there is nothing to
+        analyze.
+        """
         if not self.available:
             return None
+        agents = self._stage1_agents(
+            submitted_text=submitted_text,
+            submitted_url=submitted_url,
+            url_report=None,
+            file_name=file_name,
+            file_mime=file_mime,
+            file_size=file_size,
+            file_sha256=file_sha256,
+            file_sandbox_status=file_sandbox_status,
+            file_sandbox_malicious=file_sandbox_malicious,
+        )
+        if not agents:
+            return []
+        results = await asyncio.gather(*(
+            self._run_agent(system=system, payload=payload)
+            for system, payload in agents.values()
+        ))
+        return [
+            AgentFinding(agent=agent, status="done", finding=result.get("finding", ""))
+            if result is not None
+            else AgentFinding(agent=agent, status="failed", finding=f"The {agent} agent could not run.")
+            for agent, result in zip(agents, results)
+        ]
 
+    def _stage1_agents(
+        self,
+        *,
+        submitted_text: str | None,
+        submitted_url: str | None,
+        url_report: UrlSandboxReport | None,
+        file_name: str | None,
+        file_mime: str | None,
+        file_size: int | None,
+        file_sha256: str | None,
+        file_sandbox_status: str | None,
+        file_sandbox_malicious: int,
+    ) -> dict[str, tuple[str, dict[str, object]]]:
         agents: dict[str, tuple[str, dict[str, object]]] = {}
         if submitted_url:
             agents["link"] = (
@@ -177,17 +219,58 @@ class AgentSwarm:
                     },
                 },
             )
+        return agents
 
-        results = await asyncio.gather(*(
-            self._run_agent(system=system, payload=payload)
-            for system, payload in agents.values()
-        ))
-        findings = [
-            AgentFinding(agent=agent, status="done", finding=result.get("finding", ""))
-            if result is not None
-            else AgentFinding(agent=agent, status="failed", finding=f"The {agent} agent could not run.")
-            for agent, result in zip(agents, results)
-        ]
+    async def run(
+        self,
+        *,
+        submitted_text: str | None,
+        submitted_url: str | None,
+        url_report: UrlSandboxReport | None = None,
+        file_name: str | None = None,
+        file_mime: str | None = None,
+        file_size: int | None = None,
+        file_sha256: str | None = None,
+        file_sandbox_status: str | None = None,
+        file_sandbox_malicious: int = 0,
+        evidence_findings: list[AgentFinding] | None = None,
+    ) -> SwarmResult | None:
+        """Run the swarm; returns None if the AI provider is unavailable.
+
+        When ``evidence_findings`` is provided (stage-1 agents already ran
+        while the sandbox scan was in progress), only the Verdict Agent
+        runs here.
+        """
+        if not self.available:
+            return None
+
+        if evidence_findings is None:
+            agents = self._stage1_agents(
+                submitted_text=submitted_text,
+                submitted_url=submitted_url,
+                url_report=url_report,
+                file_name=file_name,
+                file_mime=file_mime,
+                file_size=file_size,
+                file_sha256=file_sha256,
+                file_sandbox_status=file_sandbox_status,
+                file_sandbox_malicious=file_sandbox_malicious,
+            )
+            if agents:
+                results = await asyncio.gather(*(
+                    self._run_agent(system=system, payload=payload)
+                    for system, payload in agents.values()
+                ))
+                findings = [
+                    AgentFinding(agent=agent, status="done", finding=result.get("finding", ""))
+                    if result is not None
+                    else AgentFinding(agent=agent, status="failed", finding=f"The {agent} agent could not run.")
+                    for agent, result in zip(agents, results)
+                ]
+            else:
+                findings = []
+        else:
+            findings = list(evidence_findings)
 
         # Stage 2: Verdict agent weighs everything.
         verdict_payload: dict[str, object] = {

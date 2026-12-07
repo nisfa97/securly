@@ -150,6 +150,24 @@ class AICoordinator:
         url_report: UrlSandboxReport | None = None
         file_report: FileSandboxReport | None = None
 
+        # Stage-1 agents judge the submitted content itself and don't need
+        # sandbox results, so they run concurrently with the scans instead
+        # of waiting for the sandbox queue/detonation to finish.
+        stage1_task: asyncio.Task | None = None
+        if self._swarm.available and (submitted_text or submitted_url or file_name):
+            stage1_task = asyncio.create_task(
+                self._swarm.run_stage1(
+                    submitted_text=submitted_text,
+                    submitted_url=submitted_url,
+                    file_name=file_name,
+                    file_mime=mime_type,
+                    file_size=len(file_bytes) if file_bytes is not None else None,
+                    file_sha256=scope.approved_file_sha256 or "",
+                    file_sandbox_status="checking",
+                    file_sandbox_malicious=0,
+                )
+            )
+
         # Execute approved URL and file sandbox investigations in parallel when both exist.
         tasks: list[Any] = []
         if submitted_url:
@@ -192,6 +210,25 @@ class AICoordinator:
                 else:
                     file_report = res
 
+        # Collect the stage-1 findings that ran during the scan. A stage-1
+        # failure is not fatal: the verdict call below can still run, and
+        # worst case the deterministic fallback covers it.
+        evidence_findings = None
+        if stage1_task is not None:
+            try:
+                evidence_findings = await asyncio.wait_for(
+                    asyncio.shield(stage1_task), timeout=_AI_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning("Stage-1 swarm agents hit the %s-second deadline", _AI_TIMEOUT)
+                evidence_findings = None
+            except Exception:
+                logger.exception("Stage-1 swarm agents failed")
+                evidence_findings = None
+            finally:
+                if not stage1_task.done():
+                    stage1_task.cancel()
+
         swarm_result = None
         ai_label = "Deterministic Policy Fallback (AI API key not configured)"
         proposed = self._fallback_synthesis(
@@ -215,6 +252,7 @@ class AICoordinator:
                     file_sha256=scope.approved_file_sha256 or (file_report.sha256 if file_report else None),
                     file_sandbox_status=file_report.execution_status if file_report else None,
                     file_sandbox_malicious=file_report.malicious_count if file_report else 0,
+                    evidence_findings=evidence_findings,
                 ),
                 timeout=_AI_TIMEOUT,
             )
