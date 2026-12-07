@@ -110,6 +110,21 @@ def test_verdict_guard_prevents_uncorroborated_confirmed_threat_and_incomplete_s
     assert res2.policy_downgraded is True
 
 
+def test_api_enforces_file_size_limit(tmp_path: Path) -> None:
+    settings = _test_settings(tmp_path)
+    file_bytes = b"%PDF-1.4\n".ljust(settings.max_file_size_bytes, b" ")
+    with TestClient(create_app(settings)) as client:
+        for contents, expected_status in [(file_bytes, 202), (file_bytes + b" ", 413)]:
+            response = client.post(
+                "/api/v1/investigations",
+                headers={"X-Device-ID": "upload-size-test"},
+                data={"content_type": "file", "consent_approved": "true"},
+                files={"file": ("test.pdf", contents, "application/pdf")},
+            )
+            assert response.status_code == expected_status
+        assert f"{settings.max_file_size_bytes:,}-byte limit" in response.json()["detail"]
+
+
 def test_api_auth_consent_and_investigation_lifecycle(tmp_path: Path) -> None:
     app = create_app(_test_settings(tmp_path))
     with TestClient(app) as client:

@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import (
@@ -450,11 +451,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file_sha256: str | None = None
 
         if file is not None:
-            file_bytes = await file.read()
+            file_bytes = await file.read(cfg.max_file_size_bytes + 1)
             if len(file_bytes) > cfg.max_file_size_bytes:
                 raise HTTPException(
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="Uploaded file exceeds maximum allowed size.",
+                    status_code=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"Uploaded file exceeds the {cfg.max_file_size_bytes:,}-byte limit.",
                 )
             file_name = file.filename or "uploaded_file"
             mime_type = file.content_type
@@ -622,7 +623,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             rows = conn.execute(sql, params).fetchall()
         return {"items": [dict(r) for r in rows]}
 
-    @app.delete("/api/v1/investigations/{investigation_id}", status_code=status.HTTP_204_NO_CONTENT)
+    @app.delete(
+        "/api/v1/investigations/{investigation_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+        response_model=None,
+    )
     def delete_investigation(
         investigation_id: str,
         user: dict[str, Any] = Depends(get_current_user),

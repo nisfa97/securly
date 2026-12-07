@@ -8,7 +8,7 @@ import hashlib
 import httpx
 
 from ..config import Settings
-from .models import FileSandboxReport
+from .virustotal import FileSandboxReport
 
 
 class IsolatedScriptSandboxClient:

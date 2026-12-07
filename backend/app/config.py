@@ -31,14 +31,14 @@ class Settings:
     vt_api_key: str
     vt_private_scanning_enabled: bool
     vt_timeout_seconds: int
-    isolated_sandbox_enabled: bool
-    isolated_sandbox_url: str
     sandbox_provider: str
     metadefender_api_key: str
     malwareanalyzer_api_key: str
     default_retention_days: int
     rate_limit_per_minute: int
     max_file_size_bytes: int
+    isolated_sandbox_enabled: bool = False
+    isolated_sandbox_url: str = "http://sandbox-runner:9000"
 
     @classmethod
     def from_env(cls) -> "Settings":
