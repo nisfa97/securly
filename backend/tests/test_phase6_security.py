@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import zipfile
@@ -13,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import security
+from app import ai_coordinator, security
 from app.ai_coordinator import AICoordinator
 from app.config import Settings
 from app.db import Database
@@ -258,13 +259,104 @@ async def test_ai_prompt_injection_and_uncorroborated_claim_blocked(tmp_path: Pa
         )
 
         # Untrusted data must be isolated inside <untrusted_data> tags
-        assert captured_prompts
+        assert len(captured_prompts) == 2  # Message Agent and Verdict Agent only
         assert "<untrusted_data" in captured_prompts[0]
         assert "</untrusted_data>" in captured_prompts[0]
 
         # Confirmed threat without corroborated sandbox finding must be downgraded
         assert outcome.assessment.verdict == VERDICT_LIKELY_SCAM
         assert outcome.assessment.policy_downgraded is True
+
+
+@pytest.mark.asyncio
+async def test_slow_ai_fallback_finishes_with_an_uncertain_verdict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ai_coordinator, "_AI_TIMEOUT", 0.1)
+    calls: list[str] = []
+    cancelled = asyncio.Event()
+
+    async def ai_handler(request: httpx.Request) -> httpx.Response:
+        system = json.loads(request.content)["messages"][0]["content"]
+        if "Message Agent" in system:
+            calls.append("message")
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"finding": "A routine message."}'}}]},
+            )
+        if "Verdict Agent" in system:
+            calls.append("verdict")
+            return httpx.Response(503)
+
+        calls.append("fallback")
+        try:
+            await asyncio.sleep(1)
+        finally:
+            cancelled.set()
+        return httpx.Response(503)
+
+    cfg = _settings(tmp_path, ai_key="test-openai-key", vt_key="")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ai_handler)) as client:
+        coordinator = AICoordinator(cfg, VirusTotalSandboxClient(cfg), http_client=client)
+        outcome = await asyncio.wait_for(coordinator.investigate(
+            scope=ApprovedScope(),
+            submitted_text="Can we meet tomorrow?",
+            submitted_url=None,
+            file_name=None,
+            file_bytes=None,
+            mime_type=None,
+        ), timeout=1)
+
+    assert calls == ["message", "verdict", "fallback"]
+    assert cancelled.is_set()
+    assert outcome.assessment.verdict == VERDICT_COULDNT_VERIFY
+    assert "AI timed out" in outcome.ai_provider_used
+
+
+@pytest.mark.parametrize(("content_type", "scan_method", "timeout", "status_key"), [
+    ("file", "scan_file", "_FILE_SCAN_TIMEOUT", "file_status"),
+    ("url", "scan_url", "_URL_SCAN_TIMEOUT", "url_status"),
+])
+def test_slow_sandbox_publishes_incomplete_result(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content_type: str,
+    scan_method: str,
+    timeout: str,
+    status_key: str,
+) -> None:
+    monkeypatch.setattr(ai_coordinator, timeout, 0.01)
+
+    async def slow_scan(*args, **kwargs):
+        await asyncio.sleep(0.2)
+        raise AssertionError("Slow sandbox call should have been cancelled")
+
+    monkeypatch.setattr(VirusTotalSandboxClient, scan_method, slow_scan)
+    with TestClient(create_app(_settings(tmp_path, vt_key=""))) as client:
+        headers = {"X-Device-ID": "slow-sandbox-test"}
+        data = {"content_type": content_type, "consent_approved": "true"}
+        files = None
+        if content_type == "file":
+            files = {"file": ("sample.pdf", b"sample", "application/pdf")}
+        else:
+            data["submitted_url"] = "https://93.184.216.34/"
+        submission = client.post(
+            "/api/v1/investigations",
+            headers=headers,
+            data=data,
+            files=files,
+        )
+        assert submission.status_code == 202
+        investigation_id = submission.json()["investigation_id"]
+        response = client.get(f"/api/v1/investigations/{investigation_id}", headers=headers)
+
+    assert response.status_code == 200
+    report = response.json()
+    assert report["status"] == "completed"
+    assert report[status_key] == "failed_or_timed_out"
+    assert report["verdict"] == VERDICT_COULDNT_VERIFY
+    assert "Partial / Incomplete" in report["investigation_coverage"]
 
 
 def test_ssrf_and_scope_enforcement_comprehensive() -> None:

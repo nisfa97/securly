@@ -29,6 +29,10 @@ from .verdict_guard import (
 
 logger = logging.getLogger(__name__)
 
+_URL_SCAN_TIMEOUT = 20
+_FILE_SCAN_TIMEOUT = 120
+_AI_TIMEOUT = 20
+
 
 SYSTEM_PROMPT = """You are Securly's Investigation Coordinator and Evidence Analyst.
 CRITICAL SECURITY RULES:
@@ -155,7 +159,7 @@ class AICoordinator:
                     arguments={"url": submitted_url},
                     scope=scope,
                 )
-                tasks.append(("url", self._sandbox.scan_url(submitted_url)))
+                tasks.append(("url", self._scan_url(submitted_url)))
             except SecurityPolicyError as exc:
                 policy_violations.append(str(exc))
 
@@ -169,10 +173,11 @@ class AICoordinator:
                 tasks.append(
                     (
                         "file",
-                        self._sandbox.scan_file(
+                        self._scan_file(
                             file_name=file_name,
                             file_bytes=file_bytes,
                             mime_type=mime_type,
+                            sha256=scope.approved_file_sha256 or "",
                         ),
                     )
                 )
@@ -187,22 +192,7 @@ class AICoordinator:
                 else:
                     file_report = res
 
-        # Preferred path: multi-agent swarm (Link + Message + File + Verdict
-        # agents), each returning a short plain-language finding.
-        swarm_result = await self._swarm.run(
-            submitted_text=submitted_text,
-            submitted_url=submitted_url,
-            url_report=url_report,
-            file_name=file_name,
-            file_mime=mime_type,
-            file_size=len(file_bytes) if file_bytes is not None else None,
-            file_sha256=(scope.approved_file_sha256 or (file_report.sha256 if file_report else None)),
-            file_sandbox_status=file_report.execution_status if file_report else None,
-            file_sandbox_malicious=file_report.malicious_count if file_report else 0,
-        )
-
-        # If AI is configured, call the AI coordinator to synthesize evidence;
-        # otherwise use deterministic rule-based synthesis and report provider status honestly.
+        swarm_result = None
         ai_label = "Deterministic Policy Fallback (AI API key not configured)"
         proposed = self._fallback_synthesis(
             submitted_text=submitted_text,
@@ -211,32 +201,53 @@ class AICoordinator:
             policy_violations=policy_violations,
         )
 
-        if swarm_result is not None and swarm_result.used_ai:
-            provider_name = (
-                "ILMU"
-                if self._settings.ai_provider == "ilmu"
-                else ("GLM" if self._settings.ai_provider == "glm" else "OpenAI")
+        loop = asyncio.get_running_loop()
+        ai_deadline = loop.time() + _AI_TIMEOUT
+        try:
+            swarm_result = await asyncio.wait_for(
+                self._swarm.run(
+                    submitted_text=submitted_text,
+                    submitted_url=submitted_url,
+                    url_report=url_report,
+                    file_name=file_name,
+                    file_mime=mime_type,
+                    file_size=len(file_bytes) if file_bytes is not None else None,
+                    file_sha256=scope.approved_file_sha256 or (file_report.sha256 if file_report else None),
+                    file_sandbox_status=file_report.execution_status if file_report else None,
+                    file_sandbox_malicious=file_report.malicious_count if file_report else 0,
+                ),
+                timeout=_AI_TIMEOUT,
             )
-            ai_label = f"{provider_name} Agent Swarm (link+message+verdict)"
-            proposed = {
-                "verdict": swarm_result.verdict,
-                "risk_level": swarm_result.risk_level,
-                "summary": swarm_result.summary,
-                "recommended_action": swarm_result.recommended_action,
-            }
-        elif self._settings.ai_provider in {"openai", "ilmu"} and self._settings.ai_api_key:
-            provider_name = "ILMU" if self._settings.ai_provider == "ilmu" else "OpenAI"
-            ai_label = f"Deterministic Policy Fallback ({provider_name} request failed)"
-            ai_result = await self._call_chat_synthesis(
-                scope=scope,
-                submitted_text=submitted_text,
-                url_report=url_report,
-                file_report=file_report,
-                policy_violations=policy_violations,
-            )
-            if ai_result is not None:
-                proposed = ai_result
-                ai_label = f"{provider_name} ({self._settings.ai_model})"
+            provider_name = {"ilmu": "ILMU", "glm": "GLM"}.get(self._settings.ai_provider, "OpenAI")
+            if swarm_result is not None and swarm_result.used_ai:
+                ai_label = f"{provider_name} Agent Swarm"
+                proposed = {
+                    "verdict": swarm_result.verdict,
+                    "risk_level": swarm_result.risk_level,
+                    "summary": swarm_result.summary,
+                    "recommended_action": swarm_result.recommended_action,
+                }
+            elif self._settings.ai_provider in {"openai", "ilmu"} and self._settings.ai_api_key:
+                ai_label = f"Deterministic Policy Fallback ({provider_name} request failed)"
+                ai_result = await asyncio.wait_for(
+                    self._call_chat_synthesis(
+                        scope=scope,
+                        submitted_text=submitted_text,
+                        url_report=url_report,
+                        file_report=file_report,
+                        policy_violations=policy_violations,
+                    ),
+                    timeout=ai_deadline - loop.time(),
+                )
+                if ai_result is not None:
+                    proposed = ai_result
+                    ai_label = f"{provider_name} ({self._settings.ai_model})"
+        except asyncio.TimeoutError:
+            logger.warning("Investigation AI reached its %s-second deadline", _AI_TIMEOUT)
+            ai_label = "Deterministic Policy Fallback (AI timed out)"
+            if proposed["verdict"] == VERDICT_LIKELY_LEGITIMATE:
+                proposed["verdict"] = VERDICT_COULDNT_VERIFY
+                proposed["risk_level"] = "unknown"
 
         validated = validate_verdict(
             proposed_verdict=proposed["verdict"],
@@ -255,6 +266,40 @@ class AICoordinator:
             policy_violations=policy_violations,
             swarm_result=swarm_result,
         )
+
+    async def _scan_url(self, url: str) -> UrlSandboxReport:
+        try:
+            return await asyncio.wait_for(self._sandbox.scan_url(url), timeout=_URL_SCAN_TIMEOUT)
+        except asyncio.TimeoutError:
+            return UrlSandboxReport(
+                url=url,
+                status="failed_or_timed_out",
+                provider=self._sandbox.provider_label,
+                error_detail="The website check took too long to finish.",
+            )
+
+    async def _scan_file(
+        self,
+        *,
+        file_name: str,
+        file_bytes: bytes,
+        mime_type: str | None,
+        sha256: str,
+    ) -> FileSandboxReport:
+        try:
+            return await asyncio.wait_for(
+                self._sandbox.scan_file(file_name=file_name, file_bytes=file_bytes, mime_type=mime_type),
+                timeout=_FILE_SCAN_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            return FileSandboxReport(
+                file_name=file_name,
+                sha256=sha256,
+                execution_status="failed_or_timed_out",
+                provider=self._sandbox.provider_label,
+                file_type=mime_type,
+                error_detail="The file check took too long to finish.",
+            )
 
     async def _call_chat_synthesis(
         self,

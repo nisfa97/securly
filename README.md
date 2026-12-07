@@ -10,7 +10,7 @@ When a scam message arrives in WhatsApp, Telegram, or SMS, Securly reads the not
 |---|---|
 | **Automatic notification monitoring** | An Android `NotificationListenerService` watches notifications from apps you choose (WhatsApp, Telegram, Google Messages by default). Suspicious messages trigger a system warning notification — even when the app is closed. |
 | **Offline instant detection** | An on-device detector (English + Bahasa Melayu rules) scores messages in milliseconds. No network needed for the first warning. |
-| **AI agent swarm** | When a suspicious notification contains a link, the app automatically submits **only the URL** to the backend. Three AI agents verify it in parallel — Link Agent, Message Agent, Verdict Agent (plus a File Agent for shared files) — and return a short plain-language verdict. |
+| **AI agent swarm** | When a suspicious notification contains a link, the app automatically submits **only the URL** to the backend. The backend runs the agents that have input to review, then the Verdict Agent considers their findings and the sandbox evidence. |
 | **Sandbox detonation** | Shared files are detonated in MalwareAnalyzer's free anonymous sandbox (multi-engine static + dynamic analysis). Disguised installers like `Invoice.pdf.apk` get flagged with real engine findings. |
 | **Traffic-light UI** | Warnings are color-coded end to end: full red card for scams, yellow for "not sure", green for safe. Tapping a warning opens the details with each agent's plain-language finding. |
 | **Privacy by design** | Message text never leaves the device automatically. Only URLs are auto-submitted. File uploads require explicit per-item consent showing exactly what will be shared. No account or sign-in required. |
@@ -32,7 +32,7 @@ When a scam message arrives in WhatsApp, Telegram, or SMS, Securly reads the not
 You don't do anything. When a scam message arrives:
 
 1. **Within seconds** a red warning appears (system notification + in-app card) with the sender name and why it looks suspicious.
-2. **~1 minute later** the AI verdict arrives automatically: the card updates to *"Looks like a scam"* with a one-line explanation, and the details screen shows **How we checked this** — one plain-language line per AI agent.
+2. When the online check finishes, the card updates automatically with the verdict and a one-line explanation. **How we checked this** shows the available agent findings.
 3. Tapping the warning notification opens the app directly on that warning.
 
 This works even when the app is closed — Android keeps the monitoring service alive, and verdicts sync in next time you open the app.
